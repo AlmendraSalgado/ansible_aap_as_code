@@ -27,7 +27,7 @@ controller_templates:
     playbook: configure_automation_controller.yml
     verbosity: 0
     extra_vars:
-      aap_configs_dir: "/runner/project/configs"
+      aap_configs_dir: "/runner/project/configs/servicenow"
     # webhook_service: github
     # webhook_credential: GitHub PAT
   # - name: AWS - Provision new VM
@@ -36,7 +36,7 @@ controller_templates:
   #   inventory: localhost
   #   credentials: Amazon Web Services
   #   project: Ansible Cloud
-  #   playbook: create_ec2_instance_with_rhel.yml
+  #   playbook: aws/create_rhel_instance.yml
   #   verbosity: 0
   #   extra_vars:
   #     aws_region: us-east-2

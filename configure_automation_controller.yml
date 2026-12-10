@@ -1,2 +1,101 @@
+---
+# Configure an existing AAP from one configuration set under configs/.
+#
+#   ansible-playbook configure_automation_controller.yml -e @extra_vars.yml                    # configs/default
+#   ansible-playbook configure_automation_controller.yml -e @extra_vars.yml -e aap_config_set=servicenow
+#   ansible-playbook configure_automation_controller.yml -e @extra_vars.yml -e aap_configs_dir=/any/dir
+
+- name: Select configuration set
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: always          # must run even for tag-limited runs (e.g. --tags projects)
+  tasks:
+    - name: Resolve aap_configs_dir from aap_config_set
+      ansible.builtin.set_fact:
+        aap_configs_dir: "{{ aap_configs_dir | default(playbook_dir ~ '/configs/' ~ (aap_config_set | default('default'))) }}"
+
+    - name: Fail when the configuration set does not exist
+      ansible.builtin.assert:
+        that: aap_configs_dir is directory
+        fail_msg: "{{ aap_configs_dir }} does not exist. Pick a set (a folder) under {{ playbook_dir }}/configs/ with -e aap_config_set=<name>"
+
+    - name: Configuration set in use
+      ansible.builtin.debug:
+        msg: "Importing configuration from {{ aap_configs_dir }}"
+
+    # ansible.controller < 4.7 trades username/password for a token at
+    # /api/controller/v2/tokens/, which AAP 2.6+ removed (HTTP 404). A gateway
+    # token works for every component, so create one for this run.
+    - name: Find temporary tokens left by failed runs
+      ansible.builtin.uri:
+        url: "https://{{ aap_hostname | regex_replace('^https?://', '') | regex_replace('/+$', '') }}/api/gateway/v1/tokens/?page_size=200"
+        user: "{{ aap_username }}"
+        password: "{{ aap_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ aap_validate_certs | default(true) }}"
+      register: _old_tokens
+      no_log: true
+      when:
+        - aap_token is not defined
+        - aap_password is defined
+
+    - name: Delete temporary tokens left by failed runs
+      ansible.builtin.uri:
+        url: "https://{{ aap_hostname | regex_replace('^https?://', '') | regex_replace('/+$', '') }}{{ item.url }}"
+        method: DELETE
+        user: "{{ aap_username }}"
+        password: "{{ aap_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ aap_validate_certs | default(true) }}"
+        status_code: [204, 404]
+      loop: "{{ _old_tokens.json.results | default([]) | selectattr('description', 'equalto', 'configuration as code run (temporary)') | list }}"
+      loop_control:
+        label: "{{ item.id }}"
+      when: _old_tokens.json is defined
+
+    - name: Create a gateway token for this run
+      ansible.builtin.uri:
+        url: "https://{{ aap_hostname | regex_replace('^https?://', '') | regex_replace('/+$', '') }}/api/gateway/v1/tokens/"
+        method: POST
+        user: "{{ aap_username }}"
+        password: "{{ aap_password }}"
+        force_basic_auth: true
+        body_format: json
+        body:
+          description: configuration as code run (temporary)
+          scope: write
+        validate_certs: "{{ aap_validate_certs | default(true) }}"
+        status_code: 201
+      register: _cac_token
+      no_log: true
+      when:
+        - aap_token is not defined
+        - aap_password is defined
+
+    - name: Use the gateway token for all modules
+      ansible.builtin.set_fact:
+        aap_token: "{{ _cac_token.json.token }}"
+        _cac_token_url: "{{ _cac_token.json.related.self | default(_cac_token.json.url) }}"
+      no_log: true
+      when: _cac_token.json is defined
+
 - name: Configure AAP after fresh installation
   import_playbook: infra.aap_configuration.configure_aap.yml
+
+- name: Remove the temporary gateway token
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: always
+  tasks:
+    - name: Delete gateway token
+      ansible.builtin.uri:
+        url: "https://{{ aap_hostname | regex_replace('^https?://', '') | regex_replace('/+$', '') }}{{ _cac_token_url }}"
+        method: DELETE
+        user: "{{ aap_username }}"
+        password: "{{ aap_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ aap_validate_certs | default(true) }}"
+        status_code: [204, 404]
+      when: _cac_token_url is defined

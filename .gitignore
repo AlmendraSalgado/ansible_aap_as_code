@@ -1,2 +1,7 @@
 extra_vars.yml
 export/
+extra_vars.yml.bak
+# customer exports and their secrets - never commit
+migrations/*
+!migrations/source.example.yml
+__pycache__/

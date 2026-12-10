@@ -1,0 +1,45 @@
+---
+controller_workflows:
+- name: test
+  description: ''
+  extra_vars: {}
+  survey_enabled: false
+  allow_simultaneous: false
+  ask_variables_on_launch: false
+  ask_inventory_on_launch: false
+  ask_scm_branch_on_launch: false
+  ask_limit_on_launch: false
+  ask_labels_on_launch: false
+  ask_skip_tags_on_launch: false
+  ask_tags_on_launch: false
+  inventory: null
+  limit: null
+  scm_branch: null
+  job_tags: []
+  skip_tags: []
+  organization: Default
+  state: present
+  labels: []
+  notification_templates_started: []
+  notification_templates_success: []
+  notification_templates_error: []
+  notification_templates_approvals: []
+  survey_spec: {}
+  schedules: []
+  simplified_workflow_nodes:
+  - identifier: 1e479f70-731d-4757-964a-6d0d45ea64ea
+    all_parents_must_converge: false
+    approval_node:
+      name: approve
+      description: ''
+      timeout: 0
+    success_nodes:
+    - 35bd1aa2-e01d-460f-87eb-a839dd55764e
+  - identifier: 361fb8ba-3e74-4946-9e57-954cd0d41eaf
+    all_parents_must_converge: false
+    unified_job_template: Demo Project
+    success_nodes:
+    - 1e479f70-731d-4757-964a-6d0d45ea64ea
+  - identifier: 35bd1aa2-e01d-460f-87eb-a839dd55764e
+    all_parents_must_converge: false
+    unified_job_template: Demo Job Template

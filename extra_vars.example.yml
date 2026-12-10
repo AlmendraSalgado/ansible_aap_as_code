@@ -1,0 +1,63 @@
+---
+# Copy to extra_vars.yml (git-ignored), fill in, then:
+#   ansible-playbook platform.yml -e @extra_vars.yml
+
+# --- OpenShift / ROSA cluster (from your lab details) -----------------------
+openshift_api_url: https://api.rosa-xxxxx.xxxx.p3.openshiftapps.com:443
+# Use a token (oc whoami -t) ...
+openshift_bearer_token: sha256~CHANGEME
+# ... or username/password instead of a token
+# openshift_username: cluster-admin
+# openshift_password: CHANGEME
+# openshift_validate_certs: true
+
+# --- AAP deployment (all optional) ------------------------------------------
+# Do NOT set aap_hostname here: platform.yml discovers it from the new route.
+# Extra vars beat facts, so a stale hostname would point at the old lab.
+aap_username: admin
+aap_password: CHANGEME            # admin password for the new AAP; omit to let the operator generate one
+aap_validate_certs: false
+# aap_namespace: aap
+# aap_instance_name: aap
+# aap_operator_channel: stable-2.6  # default: the catalog's default channel
+# aap_eda_enabled: true
+# aap_hub_enabled: false            # needs RWX storage class (e.g. EFS) on ROSA
+# aap_hub_file_storage_storage_class: efs-sc
+# aap_cr_extra_spec: {}             # extra AnsibleAutomationPlatform spec fields
+
+# --- Subscription (one of these) --------------------------------------------
+# Service account (console.redhat.com > Service Accounts) - recommended:
+# redhat_subscription_client_id: CHANGEME
+# redhat_subscription_client_secret: CHANGEME
+aap_manifest_file: /path/to/manifest.zip
+# redhat_subscription_username: CHANGEME
+# redhat_subscription_password: CHANGEME
+
+# --- Configuration as code --------------------------------------------------
+# Which folder under configs/ to import: default | servicenow | edge_demo | test | <your own>
+aap_config_set: default
+# For a customer migration, override the directory on the command line instead:
+#   -e aap_configs_dir=$PWD/migrations/<customer>/configs -e @migrations/<customer>/secrets.yml
+
+# --- Secrets referenced by files under configs/ -----------------------------
+# Automation Hub (certified / validated galaxy credentials)
+hub_token: CHANGEME
+
+# Amazon Web Services
+aws_access_key: CHANGEME
+aws_secret_key: CHANGEME
+
+# EC2 machine credential
+# ec2_username: ec2-user
+# ec2_ssh_key_data: "{{ lookup('file', '~/.ssh/ec2key.pem') }}"
+
+# ServiceNow (credential + EDA event stream)
+# snow_host: https://devXXXXXX.service-now.com/
+# snow_username: admin
+# snow_password: CHANGEME
+# snow_bearer_token: CHANGEME
+
+# Google Cloud
+# gcp_project: CHANGEME
+# gcp_username: sa-xxxx@CHANGEME.iam.gserviceaccount.com
+# gcp_ssh_key_data: "-----BEGIN PRIVATE KEY-----\nCHANGEME\n-----END PRIVATE KEY-----\n"

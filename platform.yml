@@ -1,0 +1,83 @@
+---
+# One-shot lab bootstrap:
+#   0. Preflight: show which configuration will be imported and check that every
+#      {{ vaulted_* }} secret it references is defined
+#   1. Deploy AAP on the OpenShift/ROSA cluster (operator + platform CR)
+#   2. Apply the AAP subscription
+#   3. Load everything under aap_configs_dir (orgs, credentials, projects,
+#      inventories, job templates, EDA, ...) via infra.aap_configuration
+#
+# Lab content from this repo (configs/<set>, default: configs/default):
+#   ansible-playbook platform.yml -e @extra_vars.yml
+#   ansible-playbook platform.yml -e @extra_vars.yml -e aap_config_set=servicenow
+#
+# Customer migration (after export_aap.yml):
+#   ansible-playbook platform.yml -e @extra_vars.yml \
+#     -e aap_configs_dir=$PWD/migrations/acme/configs -e @migrations/acme/secrets.yml
+#
+# Already have AAP running? Run configure_automation_controller.yml directly.
+
+- name: Preflight - configuration source
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Resolve configuration directory
+      ansible.builtin.set_fact:
+        _cfg_dir: "{{ aap_configs_dir | default(playbook_dir ~ '/configs/' ~ (aap_config_set | default('default'))) }}"
+
+    - name: Pin the configuration directory for the configure step
+      ansible.builtin.set_fact:
+        aap_configs_dir: "{{ _cfg_dir }}"
+
+    - name: Find configuration files
+      ansible.builtin.find:
+        paths: "{{ _cfg_dir }}"
+        patterns: ["*.yml", "*.yaml"]
+        recurse: true
+      register: _cfg_files
+
+    - name: Fail when there is nothing to import
+      ansible.builtin.assert:
+        that: _cfg_files.matched > 0
+        fail_msg: "No configuration files found in {{ _cfg_dir }}"
+
+    - name: Read configuration files
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ _cfg_files.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+      register: _cfg_content
+
+    - name: Collect secret placeholders
+      ansible.builtin.set_fact:
+        _secret_refs: >-
+          {{ _cfg_content.results | map(attribute='content') | map('b64decode') | join('\n')
+             | regex_findall('\{\{\s*(vaulted_[A-Za-z0-9_]+)\s*\}\}') | unique }}
+
+    - name: Find undefined or unfilled secrets
+      ansible.builtin.set_fact:
+        _missing_secrets: "{{ _missing_secrets | default([]) + [item] }}"
+      loop: "{{ _secret_refs }}"
+      when: item not in vars or vars[item] == 'CHANGEME'
+
+    - name: Configuration that will be imported
+      ansible.builtin.debug:
+        msg:
+          - "aap_configs_dir: {{ _cfg_dir }}"
+          - "files: {{ _cfg_files.files | map(attribute='path') | map('relpath', _cfg_dir) | sort | join(', ') }}"
+
+    - name: Fail when secrets are missing
+      ansible.builtin.assert:
+        that: _missing_secrets | default([]) | length == 0
+        fail_msg: >-
+          These secrets are referenced in {{ _cfg_dir }} but are undefined or still
+          CHANGEME (fill in and pass the migration's secrets.yml with -e @...):
+          {{ _missing_secrets | default([]) | join(', ') }}
+
+- name: Deploy AAP on OpenShift
+  import_playbook: deploy_aap_on_openshift.yml
+
+- name: Configure AAP from code
+  import_playbook: configure_automation_controller.yml

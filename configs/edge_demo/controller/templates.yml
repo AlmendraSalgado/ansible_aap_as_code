@@ -46,7 +46,7 @@ controller_templates:
     project: Ansible Cloud
     credentials: 
       - AWS Credential
-    playbook: create_ec2_instance_with_rhel.yml
+    playbook: aws/create_rhel_instance.yml
     verbosity: 0
     job_type: run
     description: created by Ansible Playbook
@@ -55,7 +55,7 @@ controller_templates:
     project: Ansible Cloud
     credentials: 
       - GCP Credential
-    playbook: create_gcp_instance_with_rhel.yml
+    playbook: gcp/create_rhel_instance.yml
     job_type: run
     description: created by Ansible Playbook
     ask_variables_on_launch: true
@@ -65,7 +65,7 @@ controller_templates:
     project: Ansible Cloud
     credentials: 
       - AWS Credential
-    playbook: delete_ec2_instance.yml
+    playbook: aws/delete_instance.yml
     job_type: run
     description: created by Ansible Playbook
     ask_variables_on_launch: true
@@ -75,7 +75,7 @@ controller_templates:
     project: Ansible Cloud
     credentials: 
       - GCP Credential
-    playbook: delete_gcp_instance.yml
+    playbook: gcp/delete_instance.yml
     job_type: run
     description: created by Ansible Playbook
     ask_variables_on_launch: true

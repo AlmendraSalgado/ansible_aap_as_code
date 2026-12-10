@@ -1,0 +1,36 @@
+---
+controller_configuration_projects_async_retries: 60
+controller_configuration_projects_async_delay: 5
+controller_projects:
+  - name: Demo Project
+    state: absent
+  - name: Ansible Linux
+    scm_type: git
+    scm_url: https://github.com/AlmendraSalgado/ansible_linux.git
+    scm_branch: main
+    scm_clean: true
+    description: Ansible Linux
+    organization: Default
+    scm_update_on_launch: true
+    wait: true
+    update_project: true
+  - name: Ansible Windows
+    scm_type: git
+    scm_url: https://github.com/AlmendraSalgado/ansible_windows.git
+    scm_branch: main
+    scm_clean: true
+    description: Ansible Windows
+    organization: Default
+    scm_update_on_launch: true
+    wait: true
+    update_project: true
+  - name: Ansible Networking
+    scm_type: git
+    scm_url: https://github.com/AlmendraSalgado/ansible_networking.git
+    scm_branch: main
+    scm_clean: true
+    description: Ansible Networking
+    organization: Default
+    scm_update_on_launch: true
+    wait: true
+    update_project: true

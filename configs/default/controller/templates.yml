@@ -1,0 +1,4 @@
+---
+controller_templates:
+  - name: Demo Job Template
+    state: absent

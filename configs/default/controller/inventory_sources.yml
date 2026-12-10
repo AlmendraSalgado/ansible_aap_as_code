@@ -1,0 +1,21 @@
+---
+controller_configuration_inventory_source_update_async_retries: 60
+controller_configuration_inventory_source_update_async_delay: 2
+# Every source listed here is also synced at the end of the import.
+controller_inventory_sources:
+  - name: AWS EC2 Source
+    source: ec2
+    inventory: AWS Inventory
+    organization: Default
+    credential: AWS Credential
+    overwrite: true
+    update_on_launch: true
+    update_cache_timeout: 0
+    wait: true
+    source_vars:
+      regions:
+        - us-east-2
+      exclude_filters:
+        - tag:Name:
+            - rosa-*
+            - bastion*

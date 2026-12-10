@@ -1,0 +1,396 @@
+---
+# Deploys Ansible Automation Platform on an OpenShift (ROSA) cluster using the
+# AAP operator, waits until it is reachable, and exports the facts
+# (aap_hostname, aap_username, aap_password, aap_validate_certs) that the
+# configuration-as-code playbooks consume.
+#
+# Required vars:
+#   openshift_api_url        e.g. https://api.rosa-xxxxx.xxxx.p3.openshiftapps.com:443
+#   and EITHER
+#   openshift_bearer_token   e.g. sha256~xxxx   (oc whoami -t)
+#   OR
+#   openshift_username / openshift_password  (e.g. cluster-admin from the lab email)
+#
+# See extra_vars.example.yml for every optional knob.
+
+- name: Deploy Ansible Automation Platform on OpenShift
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    openshift_validate_certs: true
+    aap_namespace: aap
+    aap_instance_name: aap
+    aap_operator_channel: ""          # empty = use the catalog's default channel
+    aap_operator_source: redhat-operators
+    aap_operator_source_namespace: openshift-marketplace
+    aap_eda_enabled: true
+    aap_hub_enabled: false            # hub needs RWX storage (e.g. EFS) or S3 on ROSA
+    aap_hub_storage_type: file
+    aap_hub_file_storage_storage_class: ""
+    aap_hub_file_storage_size: 10Gi
+    aap_cr_extra_spec: {}             # merged (recursively) into the AAP CR spec
+    aap_wait_retries: 90
+    aap_wait_delay: 20
+
+  module_defaults:
+    group/kubernetes.core.k8s:
+      host: "{{ openshift_api_url }}"
+      api_key: "{{ _ocp_token | default(omit) }}"
+      validate_certs: "{{ openshift_validate_certs }}"
+
+  tasks:
+    - name: Validate OpenShift connection inputs
+      ansible.builtin.assert:
+        that:
+          - openshift_api_url is defined and openshift_api_url | length > 0
+          - (openshift_bearer_token | default('', true) | length > 0) or
+            (openshift_username is defined and openshift_password is defined)
+        fail_msg: >-
+          Set openshift_api_url plus either openshift_bearer_token or
+          openshift_username/openshift_password (see extra_vars.example.yml).
+
+    - name: Log in to OpenShift with username and password
+      redhat.openshift.openshift_auth:
+        host: "{{ openshift_api_url }}"
+        username: "{{ openshift_username }}"
+        password: "{{ openshift_password }}"
+        validate_certs: "{{ openshift_validate_certs }}"
+      register: _ocp_auth
+      no_log: true
+      when: openshift_bearer_token | default('', true) | length == 0
+
+    - name: Set OpenShift API token
+      ansible.builtin.set_fact:
+        _ocp_token: "{{ openshift_bearer_token | default(_ocp_auth.openshift_auth.api_key, true) }}"
+      no_log: true
+
+    # ------------------------------------------------------------------ operator
+    - name: Create AAP namespace
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: "{{ aap_namespace }}"
+
+    - name: Create namespace-scoped OperatorGroup
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: operators.coreos.com/v1
+          kind: OperatorGroup
+          metadata:
+            name: "{{ aap_namespace }}-operatorgroup"
+            namespace: "{{ aap_namespace }}"
+          spec:
+            targetNamespaces:
+              - "{{ aap_namespace }}"
+
+    - name: Look up AAP operator package in the catalog
+      kubernetes.core.k8s_info:
+        api_version: packages.operators.coreos.com/v1
+        kind: PackageManifest
+        name: ansible-automation-platform-operator
+        namespace: "{{ aap_operator_source_namespace }}"
+      register: _aap_package
+      when: aap_operator_channel | length == 0
+
+    - name: Select operator channel
+      ansible.builtin.set_fact:
+        _aap_channel: >-
+          {{ aap_operator_channel if aap_operator_channel | length > 0
+             else _aap_package.resources[0].status.defaultChannel }}
+
+    - name: Show selected operator channel
+      ansible.builtin.debug:
+        msg: "Installing ansible-automation-platform-operator from channel {{ _aap_channel }}"
+
+    - name: Subscribe to the AAP operator
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: operators.coreos.com/v1alpha1
+          kind: Subscription
+          metadata:
+            name: ansible-automation-platform
+            namespace: "{{ aap_namespace }}"
+          spec:
+            channel: "{{ _aap_channel }}"
+            installPlanApproval: Automatic
+            name: ansible-automation-platform-operator
+            source: "{{ aap_operator_source }}"
+            sourceNamespace: "{{ aap_operator_source_namespace }}"
+
+    - name: Wait for the subscription to resolve a CSV
+      kubernetes.core.k8s_info:
+        api_version: operators.coreos.com/v1alpha1
+        kind: Subscription
+        name: ansible-automation-platform
+        namespace: "{{ aap_namespace }}"
+      register: _aap_sub
+      until: (_aap_sub.resources[0].status.installedCSV | default('')) | length > 0
+      retries: "{{ aap_wait_retries }}"
+      delay: 10
+
+    - name: Wait for the operator CSV to succeed
+      kubernetes.core.k8s_info:
+        api_version: operators.coreos.com/v1alpha1
+        kind: ClusterServiceVersion
+        name: "{{ _aap_sub.resources[0].status.installedCSV }}"
+        namespace: "{{ aap_namespace }}"
+      register: _aap_csv
+      until: (_aap_csv.resources[0].status.phase | default('')) == 'Succeeded'
+      retries: "{{ aap_wait_retries }}"
+      delay: 10
+
+    # ------------------------------------------------------------- platform CR
+    - name: Create admin password secret
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: "{{ aap_instance_name }}-admin-password"
+            namespace: "{{ aap_namespace }}"
+          type: Opaque
+          stringData:
+            password: "{{ aap_password }}"
+      no_log: true
+      when: aap_password | default('', true) | length > 0
+
+    - name: Build AnsibleAutomationPlatform spec
+      ansible.builtin.set_fact:
+        _aap_spec: >-
+          {{
+            {
+              'controller': {'disabled': false},
+              'eda': {'disabled': not (aap_eda_enabled | bool)},
+              'hub': ({'disabled': true} if not (aap_hub_enabled | bool) else
+                      {'disabled': false,
+                       'storage_type': aap_hub_storage_type,
+                       'file_storage_storage_class': aap_hub_file_storage_storage_class,
+                       'file_storage_access_mode': 'ReadWriteMany',
+                       'file_storage_size': aap_hub_file_storage_size}),
+              'lightspeed': {'disabled': true},
+            }
+            | combine({'admin_password_secret': aap_instance_name ~ '-admin-password'}
+                      if aap_password | default('', true) | length > 0 else {})
+            | combine(aap_cr_extra_spec, recursive=true)
+          }}
+
+    - name: Create AnsibleAutomationPlatform instance
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: aap.ansible.com/v1alpha1
+          kind: AnsibleAutomationPlatform
+          metadata:
+            name: "{{ aap_instance_name }}"
+            namespace: "{{ aap_namespace }}"
+          spec: "{{ _aap_spec }}"
+
+    # ------------------------------------------------------------ wait for API
+    - name: Wait for the platform gateway route
+      kubernetes.core.k8s_info:
+        api_version: route.openshift.io/v1
+        kind: Route
+        namespace: "{{ aap_namespace }}"
+      register: _aap_routes
+      until: >-
+        _aap_routes.resources | selectattr('metadata.name', 'equalto', aap_instance_name) | list | length > 0
+      retries: "{{ aap_wait_retries }}"
+      delay: "{{ aap_wait_delay }}"
+
+    - name: Set AAP connection facts
+      ansible.builtin.set_fact:
+        aap_hostname: >-
+          https://{{ (_aap_routes.resources | selectattr('metadata.name', 'equalto', aap_instance_name) | first).spec.host }}
+        aap_username: "{{ aap_username | default('admin') }}"
+        aap_validate_certs: "{{ aap_validate_certs | default(false) }}"
+
+    - name: Wait for the platform gateway API
+      ansible.builtin.uri:
+        url: "{{ aap_hostname }}/api/gateway/v1/ping/"
+        validate_certs: "{{ aap_validate_certs }}"
+        status_code: 200
+      register: _gw_ping
+      until: _gw_ping.status == 200
+      retries: "{{ aap_wait_retries }}"
+      delay: "{{ aap_wait_delay }}"
+
+    - name: Wait for the automation controller API
+      ansible.builtin.uri:
+        url: "{{ aap_hostname }}/api/controller/v2/ping/"
+        validate_certs: "{{ aap_validate_certs }}"
+        status_code: 200
+      register: _ctrl_ping
+      until: _ctrl_ping.status == 200
+      retries: "{{ aap_wait_retries }}"
+      delay: "{{ aap_wait_delay }}"
+
+    - name: Read generated admin password
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Secret
+        name: "{{ aap_instance_name }}-admin-password"
+        namespace: "{{ aap_namespace }}"
+      register: _aap_secret
+      no_log: true
+      when: aap_password | default('', true) | length == 0
+
+    - name: Set admin password fact from generated secret
+      ansible.builtin.set_fact:
+        aap_password: "{{ _aap_secret.resources[0].data.password | b64decode }}"
+      no_log: true
+      when: aap_password | default('', true) | length == 0
+
+    - name: Wait for the Event-Driven Ansible API
+      ansible.builtin.uri:
+        url: "{{ aap_hostname }}/api/eda/v1/users/me/"
+        user: "{{ aap_username }}"
+        password: "{{ aap_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ aap_validate_certs }}"
+        status_code: 200
+      register: _eda_ping
+      until: _eda_ping.status == 200
+      retries: "{{ aap_wait_retries }}"
+      delay: "{{ aap_wait_delay }}"
+      when: aap_eda_enabled | bool
+
+    - name: AAP is ready
+      ansible.builtin.debug:
+        msg:
+          - "URL:      {{ aap_hostname }}"
+          - "Username: {{ aap_username }}"
+          - "Password: oc get secret {{ aap_instance_name }}-admin-password -n {{ aap_namespace }} -o jsonpath='{.data.password}' | base64 -d"
+
+# Applies the subscription so the controller can run project syncs / jobs.
+# Talks to the controller API directly (the infra/ansible.controller license
+# modules lag behind the AAP 2.6/2.7 API). Sources, first match wins:
+#   aap_manifest_file                                  manifest .zip
+#   redhat_subscription_client_id / _client_secret     console.redhat.com service account
+#   redhat_subscription_username / _password           Red Hat login
+- name: Apply AAP subscription
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    _api: "{{ aap_hostname }}/api/controller/v2"
+    _use_sa: "{{ redhat_subscription_client_id | default('', true) | length > 0 }}"
+    _use_login: "{{ redhat_subscription_username | default('', true) | length > 0 }}"
+    _use_manifest: "{{ aap_manifest_file | default('', true) | length > 0 }}"
+  module_defaults:
+    ansible.builtin.uri:
+      user: "{{ aap_username }}"
+      password: "{{ aap_password }}"
+      force_basic_auth: true
+      validate_certs: "{{ aap_validate_certs }}"
+      body_format: json
+      timeout: 120
+  tasks:
+    - name: Read current subscription state
+      ansible.builtin.uri:
+        url: "{{ _api }}/config/"
+      register: _config
+
+    - name: Show current subscription
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'Already subscribed: ' ~ _config.json.license_info.subscription_name
+             if _config.json.license_info.subscription_name | default('', true) | length > 0
+             else 'No subscription applied yet' }}
+
+    - name: Apply subscription
+      when: >-
+        _config.json.license_info.subscription_name | default('', true) | length == 0
+        or aap_subscription_force | default(false) | bool
+      block:
+        - name: Read manifest
+          ansible.builtin.slurp:
+            src: "{{ aap_manifest_file }}"
+          register: _manifest
+          when: _use_manifest | bool
+
+        - name: Upload manifest
+          ansible.builtin.uri:
+            url: "{{ _api }}/config/"
+            method: POST
+            body:
+              manifest: "{{ _manifest.content }}"
+            status_code: [200, 201]
+          when: _use_manifest | bool
+          no_log: true
+
+        - name: List subscriptions available to the Red Hat account
+          ansible.builtin.uri:
+            url: "{{ _api }}/config/subscriptions/"
+            method: POST
+            body: >-
+              {{ {'subscriptions_client_id': redhat_subscription_client_id,
+                  'subscriptions_client_secret': redhat_subscription_client_secret}
+                 if _use_sa | bool else
+                 {'subscriptions_username': redhat_subscription_username,
+                  'subscriptions_password': redhat_subscription_password} }}
+            status_code: [200, 400, 401]
+          register: _subs
+          no_log: true
+          when: not (_use_manifest | bool) and (_use_sa | bool or _use_login | bool)
+
+        - name: Fail with the subscription service error
+          ansible.builtin.fail:
+            msg: >-
+              Red Hat rejected the subscription lookup ({{ _subs.status }}):
+              {{ _subs.json.error | default(_subs.json) }}.
+              Use a service account (redhat_subscription_client_id / _client_secret from
+              console.redhat.com > Service Accounts, with subscription access) or set
+              aap_manifest_file. Then rerun platform.yml - deploy steps are idempotent.
+          when: _subs.status | default(200) != 200
+
+        - name: Pick an AAP subscription
+          ansible.builtin.set_fact:
+            _sub: >-
+              {{ (_subs.json
+                  | selectattr('subscription_name', 'search', aap_subscription_filter | default('Ansible Automation Platform'))
+                  | list
+                  + _subs.json) | first }}
+          when: _subs.json is defined and _subs.json | length > 0
+
+        - name: Attach subscription
+          ansible.builtin.uri:
+            url: "{{ _api }}/config/attach/"
+            method: POST
+            body: >-
+              {{ {'subscription_id': _sub.subscription_id | default(omit),
+                  'pool_id': _sub.pool_id | default(omit)}
+                 | dict2items | rejectattr('value', 'equalto', omit) | items2dict
+                 | combine({'subscriptions_client_id': redhat_subscription_client_id,
+                            'subscriptions_client_secret': redhat_subscription_client_secret}
+                           if _use_sa | bool else
+                           {'subscriptions_username': redhat_subscription_username,
+                            'subscriptions_password': redhat_subscription_password}) }}
+            status_code: [200, 201]
+          when: _sub is defined
+          no_log: true
+
+        - name: Confirm subscription
+          ansible.builtin.uri:
+            url: "{{ _api }}/config/"
+          register: _config_after
+          when: _use_manifest | bool or _sub is defined
+
+        - name: Show applied subscription
+          ansible.builtin.debug:
+            msg: "Subscribed: {{ _config_after.json.license_info.subscription_name | default('unknown') }}"
+          when: _config_after.json is defined
+
+    - name: Warn when no subscription source was provided
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: no aap_manifest_file, service account or Red Hat login given.
+          Project syncs and jobs will fail until AAP has a subscription.
+      when: not (_use_manifest | bool or _use_sa | bool or _use_login | bool)

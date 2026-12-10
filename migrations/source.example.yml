@@ -1,0 +1,9 @@
+---
+# Copy to migrations/<customer>/source.yml (git-ignored), then:
+#   ansible-playbook export_aap.yml -e customer=<customer> -e @migrations/<customer>/source.yml
+source_aap_hostname: aap.example.com   # 2.4: controller URL, 2.5+: platform gateway URL
+source_aap_username: admin
+source_aap_password: CHANGEME
+source_aap_validate_certs: false
+# source_aap_version: auto             # auto | 2.4 | 2.5
+# migrate_include_hub: false           # keep hub_* objects (target needs hub enabled)

@@ -29,7 +29,7 @@ Everything AAP should contain lives under `configs/`, one folder per set. Choose
 
 | Set | Contents |
 | --- | --- |
-| `default` | Projects Ansible Linux, Windows and Networking; `AWS Credential`; `EC2 Instances` machine credential (ec2key); `localhost` and `AWS Inventory` with an EC2 source synced on import; galaxy credentials. No hub or EDA. |
+| `default` | Projects Ansible Linux, Windows and Networking; `Windows EE` and `Networking EE` (quay.io/asalgado, pulled with `Quay Registry`); `AWS Credential`; `EC2 Instances` machine credential (ec2key); `localhost` and `AWS Inventory` with an EC2 source synced on import; galaxy credentials. No hub or EDA. |
 | `servicenow` | ServiceNow demo: AWS, ServiceNow projects and templates, EDA |
 | `edge_demo` | Edge / Image Builder demo on AWS, GCP and OpenShift |
 | `test` | Scratch workflow |

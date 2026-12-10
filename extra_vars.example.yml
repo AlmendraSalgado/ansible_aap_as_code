@@ -43,6 +43,10 @@ aap_config_set: default
 # Automation Hub (certified / validated galaxy credentials)
 hub_token: CHANGEME
 
+# quay.io pull credential for custom EEs (configs/default); a robot account token is best
+quay_username: CHANGEME
+quay_password: CHANGEME
+
 # Amazon Web Services
 aws_access_key: CHANGEME
 aws_secret_key: CHANGEME

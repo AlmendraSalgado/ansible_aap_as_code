@@ -1,0 +1,15 @@
+---
+# Custom EEs built from ~/Workspace/ee/ee_<name> and pushed to quay.io/asalgado
+controller_execution_environments:
+  - name: Windows EE
+    description: ee-supported + pywinrm, ansible.windows, community.windows, chocolatey
+    image: quay.io/asalgado/ee-windows:latest
+    organization: Default
+    credential: Quay Registry
+    pull: always
+  - name: Networking EE
+    description: ee-supported + cisco (ios/aci/nd/catalystcenter), f5, aruba aoscx
+    image: quay.io/asalgado/ee-networking:latest
+    organization: Default
+    credential: Quay Registry
+    pull: always

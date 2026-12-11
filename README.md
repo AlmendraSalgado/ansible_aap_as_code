@@ -10,6 +10,8 @@ EDA, and so on).
 
 ```bash
 # 1. Install collections (once per laptop)
+cp ansible.cfg.example ansible.cfg        # certified + validated hub, then Galaxy; git-ignored
+export ANSIBLE_GALAXY_SERVER_CERTIFIED_TOKEN=<hub token> ANSIBLE_GALAXY_SERVER_VALIDATED_TOKEN=<hub token>
 ansible-galaxy collection install -r collections/requirements.yml
 pip install kubernetes            # needed by kubernetes.core (use the Python that Ansible runs on)
 
@@ -70,7 +72,7 @@ Both exports then go through `migrate/normalize_configs.py`, which:
 - renames 2.4 variables to 2.5+ names (for example `controller_users` becomes `aap_user_accounts`)
 - moves source-only content to `excluded/` for review: the gateway services, routes, ports, settings and hub content
 - drops what the new install already provides: the admin user, Red Hat EEs, installer credentials and system job schedules
-- replaces `$encrypted$` secrets with `{{ vaulted_* }}` placeholders and writes `secrets.yml`
+- replaces `$encrypted$` secrets with `{{ vaulted_* }}` variables and writes an optional `secrets.yml` (see [Secrets](#secrets))
 - wraps any Jinja in the data with `!unsafe`, so it is imported literally
 - checks every variable against the installed `infra.aap_configuration`
 
@@ -81,13 +83,71 @@ cp migrations/source.example.yml migrations/acme/source.yml     # old AAP URL an
 # 1. Export and normalize (don't pass extra_vars.yml here)
 ansible-playbook export_aap.yml -e customer=acme -e @migrations/acme/source.yml
 
-# 2. Read migrations/acme/report.txt, fill in migrations/acme/secrets.yml
-ansible-vault encrypt migrations/acme/secrets.yml                # optional
+# 2. Read migrations/acme/report.txt
+#    Optional: fill in migrations/acme/secrets.yml, then ansible-vault encrypt it
 
 # 3. Deploy the new AAP and import the customer configuration
+#    (add -e @migrations/acme/secrets.yml if you filled it in)
 ansible-playbook platform.yml -e @extra_vars.yml \
-  -e aap_configs_dir=$PWD/migrations/acme/configs -e @migrations/acme/secrets.yml
+  -e aap_configs_dir=$PWD/migrations/acme/configs
 ```
+
+### Secrets
+
+You don't have to supply secrets, so customers who don't want them in files, even
+encrypted, can leave them out:
+
+- Each secret not supplied is imported as the placeholder `__SET_IN_AAP__`. For
+  `ssh_key_data`, a throwaway SSH key is generated for the run, because AAP only
+  accepts a valid private key there. The key isn't authorized anywhere.
+- Every object is still created and linked, so job templates, projects and
+  inventory sources that use those credentials import normally.
+- At the end, the run lists the credentials that got a placeholder. Set the real
+  values in the AAP UI.
+- Credentials are imported with `update_secrets: false`, so later runs keep the
+  values set in AAP. To push the supplied values over what AAP holds (for example
+  to rotate secrets from code), run with `-e aap_update_secrets=true`.
+- To supply some or all secrets, uncomment them in `secrets.yml` and pass
+  `-e @migrations/acme/secrets.yml`, or pass each one with `-e vaulted_<name>=<value>`.
+
+Notification templates have no `update_secrets` option. Their secrets (SMTP
+password, Slack token) are rewritten on every run, so a value typed in the UI
+reverts to the placeholder. Supply those secrets, or set them in the UI after the
+last run.
+
+For a large AAP 2.4 source you can run it step by step with tags. Results build up in
+`raw/`, and only the `export` phase connects to the source:
+
+```bash
+S="-e customer=acme -e @migrations/acme/source.yml"
+ansible-playbook export_aap.yml $S -t organizations,credential_types,credentials,export
+ansible-playbook export_aap.yml $S -t projects,inventory,export
+ansible-playbook export_aap.yml -e customer=acme -t projects,format        # offline
+ansible-playbook export_aap.yml -e customer=acme -t normalize              # rebuild configs/
+# only some objects of a type:
+ansible-playbook export_aap.yml $S -t job_templates,export \
+  -e '{"export_filter": {"job_templates": ["Deploy App", "Patch Linux"]}}'
+```
+
+- Object tags: `organizations`, `users`, `teams`, `credential_types`, `credentials`,
+  `credential_input_sources`, `notification_templates`, `execution_environments`, `projects`,
+  `inventory` (inventories, hosts and groups), `inventory_sources`, `job_templates`,
+  `workflow_job_templates`, `applications`, `schedules`.
+- Phase tags: `export`, `format`, `normalize`.
+- With no object tag, every type is processed. With no phase tag, every phase runs.
+- `ansible-playbook export_aap.yml -e customer=x --list-tags` lists them all.
+- `awx.awx.export` can't fetch `schedules` or `applications` on their own, so those two tags do one full export and keep only that part.
+- By default (`export_skip_all_only: true`), a run with no object tag exports each type with
+  its own call and never uses `all: true`, so it works on large controllers. Schedules and
+  applications are skipped; export them on their own with `-t schedules,export` or
+  `-t applications,export` when you need them. To include them in an untagged run, add
+  `-e export_skip_all_only=false`:
+
+  ```bash
+  ansible-playbook export_aap.yml -e customer=acme -e @migrations/acme/source.yml \
+    -e export_skip_all_only=false
+  ```
+- 2.5+ sources always export everything with `filetree_create`.
 
 Each customer gets this layout under `migrations/<customer>/`, which git ignores:
 
@@ -96,11 +156,11 @@ Each customer gets this layout under `migrations/<customer>/`, which git ignores
 | `raw/` | Untouched export |
 | `configs/` | Importable configuration |
 | `excluded/` | Dropped variables, with the reason for each |
-| `secrets.yml` | Values for the placeholders |
+| `secrets.yml` | Optional values for the secrets |
 | `report.txt` | What was imported, excluded or dropped |
 
 Before deploying, `platform.yml` prints the configuration directory it will
-import. It stops if any `vaulted_*` secret is undefined or still `CHANGEME`.
+import, and lists the `vaulted_*` secrets that weren't supplied. Those are imported as placeholders.
 
 2.4 exports also need `awxkit` in the Python that Ansible runs on:
 `$(head -1 $(which ansible-playbook) | cut -c3-) -m pip install awxkit`.

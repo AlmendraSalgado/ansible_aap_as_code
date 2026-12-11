@@ -13,10 +13,12 @@ What it does:
   3. Drops objects the new install already manages (admin user, Red Hat
      execution environments, installer credentials, system job schedules).
   4. Removes null / empty-string fields so module defaults apply.
-  5. Replaces "$encrypted$" secrets with {{ vaulted_* }} variables and wraps any
-     other Jinja found in the data with !unsafe so it is imported literally.
-  6. Writes a secrets template listing every {{ vaulted_* }} variable (existing
-     values are preserved on re-runs).
+  5. Replaces "$encrypted$" secrets with {{ vaulted_* }} variables that fall back
+     to a placeholder when no value is supplied, sets update_secrets: false on
+     credentials holding them (re-runs never overwrite a secret set in AAP), and
+     wraps any other Jinja found in the data with !unsafe so it is imported literally.
+  6. Writes an optional secrets template listing every {{ vaulted_* }} variable,
+     commented out (values already filled in are preserved on re-runs).
   7. Validates every top-level variable against the dispatch role of the
      installed infra.aap_configuration and writes report.txt.
 
@@ -142,7 +144,27 @@ FALLBACK_DISPATCH_VARS = {
     "hub_ee_repositories", "hub_ee_repository_sync", "hub_namespaces",
 }
 
-VAULT_REF = re.compile(r"^\{\{\s*(vaulted_[A-Za-z0-9_]+)\s*\}\}$")
+VAULT_REF = re.compile(r"^\{\{\s*(vaulted_[A-Za-z0-9_]+)\s*(\|\s*default\(.*\)\s*)?\}\}$")
+# Stored in AAP when no value is supplied; must match aap_secret_placeholder in
+# configure_automation_controller.yml.
+PLACEHOLDER = "__SET_IN_AAP__"
+UPDATE_SECRETS = "{{ aap_update_secrets | default(false) }}"
+
+
+# AAP rejects anything but a real private key in ssh_key_data, and a passphrase
+# for an unencrypted key: fall back to a throwaway key generated at run time
+# (configure_automation_controller.yml) and to no passphrase.
+FIELD_FALLBACKS = {
+    "ssh_key_data": 'aap_placeholder_ssh_key | default("' + PLACEHOLDER + '")',
+    "ssh_key_unlock": '""',
+}
+
+
+def vault_ref(var, field=""):
+    fallback = FIELD_FALLBACKS.get(field, '"' + PLACEHOLDER + '"')
+    return "{{ " + var + " | default(" + fallback + ") }}"
+
+
 JINJA = re.compile(r"\{\{|\{%|\{#")
 
 # ---------------------------------------------------------------- helpers
@@ -185,23 +207,23 @@ def clean(value):
     return value
 
 
-def secure(value, prefix, refs):
+def secure(value, prefix, refs, field=""):
     """Replace $encrypted$ with vaulted vars; mark other Jinja !unsafe; collect refs."""
     if isinstance(value, dict):
-        return {k: secure(v, f"{prefix}_{slug(k)}", refs) for k, v in value.items()}
+        return {k: secure(v, f"{prefix}_{slug(k)}", refs, str(k)) for k, v in value.items()}
     if isinstance(value, list):
-        return [secure(v, prefix, refs) for v in value]
+        return [secure(v, prefix, refs, field) for v in value]
     if isinstance(value, Unsafe):
         return value
     if isinstance(value, str):
         if value == "$encrypted$":
             var = f"vaulted_{prefix}"
             refs.add(var)
-            return "{{ " + var + " }}"
+            return vault_ref(var, field)
         match = VAULT_REF.match(value.strip())
         if match:
             refs.add(match.group(1))
-            return value
+            return vault_ref(match.group(1), field)
         if JINJA.search(value):
             return Unsafe(value)
     return value
@@ -325,7 +347,16 @@ def main():
         for var in list(data):
             value = clean(data[var])
             if isinstance(value, list):
-                value = [secure(item, f"{slug(var)}_{slug(object_label(item))}", refs) for item in value]
+                secured = []
+                for item in value:
+                    item_refs = set()
+                    item = secure(item, f"{slug(var)}_{slug(object_label(item))}", item_refs)
+                    refs.update(item_refs)
+                    # keep secrets set in AAP by hand (or a previous run) on re-runs
+                    if var == "controller_credentials" and item_refs and isinstance(item, dict):
+                        item["update_secrets"] = UPDATE_SECRETS
+                    secured.append(item)
+                value = secured
             else:
                 value = secure(value, slug(var), refs)
             data[var] = value
@@ -363,13 +394,24 @@ def main():
     if os.path.isfile(args.secrets):
         with open(args.secrets) as f:
             existing = yaml.safe_load(f) or {}
-    secrets = {k: existing.get(k, "CHANGEME") for k in sorted(refs)}
+    unset = ("CHANGEME", PLACEHOLDER, None, "")
+    provided = {k: existing[k] for k in sorted(refs) if existing.get(k) not in unset}
+    todo = [k for k in sorted(refs) if k not in provided]
     os.makedirs(os.path.dirname(os.path.abspath(args.secrets)), exist_ok=True)
     with open(args.secrets, "w") as f:
-        f.write("---\n# Values for the {{ vaulted_* }} placeholders in configs/. Fill in, then\n"
-                "# encrypt with: ansible-vault encrypt " + os.path.basename(args.secrets) + "\n")
-        if secrets:
-            yaml.dump(secrets, f, Dumper=Dumper, default_flow_style=False, sort_keys=False)
+        f.write(
+            "---\n"
+            "# OPTIONAL. Secrets referenced by configs/ as {{ vaulted_* }}.\n"
+            "# Without a value, the object is created with the placeholder " + PLACEHOLDER + "\n"
+            "# and you set the real secret in AAP afterwards; later runs keep it\n"
+            "# (update_secrets: false), unless run with -e aap_update_secrets=true.\n"
+            "# To supply some here: uncomment, fill in, then\n"
+            "#   ansible-vault encrypt " + os.path.basename(args.secrets) + "\n"
+            "# They can also be passed one by one with -e vaulted_<name>=<value>.\n")
+        if provided:
+            yaml.dump(provided, f, Dumper=Dumper, default_flow_style=False, sort_keys=False)
+        for k in todo:
+            f.write(f"# {k}: CHANGEME\n")
     os.chmod(args.secrets, 0o600)
 
     # report
@@ -389,9 +431,9 @@ def main():
     if masked:
         report += ["", "WARNING - values masked with ******** by no_log during export (fix by hand):"]
         report += masked
-    todo = [k for k, v in secrets.items() if v == "CHANGEME"]
-    report += ["", f"Secrets to fill in ({len(todo)}): {args.secrets}"]
-    report += [f"  {k}" for k in todo]
+    report += ["", f"Secrets not supplied ({len(todo)}) - imported as {PLACEHOLDER}, set them in AAP"
+               f" afterwards or add them to {args.secrets} (optional):"]
+    report += [f"  {k}" for k in todo] or ["  (none)"]
     text = "\n".join(report) + "\n"
     if args.report:
         with open(args.report, "w") as f:

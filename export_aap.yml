@@ -5,6 +5,25 @@
 #
 #   ansible-playbook export_aap.yml -e customer=acme -e @migrations/acme/source.yml
 #
+# Step by step (AAP 2.4): pick object types and/or phases with tags.
+#   object tags: organizations users teams credential_types credentials
+#                credential_input_sources notification_templates execution_environments
+#                projects inventory (inventories+hosts+groups) inventory_sources
+#                job_templates workflow_job_templates applications schedules
+#   phase tags:  export (call the API)  format (formatting.py)  normalize (build configs/)
+#   No object tag = every type; no phase tag = every phase. Results accumulate in raw/.
+#
+#   ansible-playbook export_aap.yml -e customer=acme -e @migrations/acme/source.yml -t projects,export
+#   ansible-playbook export_aap.yml -e customer=acme -t projects,format          # offline, no source needed
+#   ansible-playbook export_aap.yml -e customer=acme -t normalize                # rebuild configs/ from all formatted files
+#   ansible-playbook export_aap.yml ... -t job_templates -e '{"export_filter": {"job_templates": ["JT A", "JT B"]}}'
+#   ansible-playbook export_aap.yml ... -e export_skip_all_only=false            # also export applications+schedules (all=true)
+#
+# By default (export_skip_all_only=true) "every type" means one call per type and never
+# all=true, so applications and schedules are skipped. Tag them explicitly to export them.
+#
+# 2.5+ sources always export everything with filetree_create (object tags are ignored).
+#
 # migrations/<customer>/source.yml (see migrations/source.example.yml):
 #   source_aap_hostname, source_aap_username, source_aap_password,
 #   source_aap_validate_certs
@@ -13,16 +32,19 @@
 # source connection.
 #
 # Output (all git-ignored):
-#   migrations/<customer>/raw/       untouched export
+#   migrations/<customer>/raw/<type>.yml         untouched export, one file per type (2.4)
+#   migrations/<customer>/raw/formatted/         formatting.py output (2.4)
+#   migrations/<customer>/raw/filetree/          filetree_create output (2.5+)
 #   migrations/<customer>/configs/   importable configuration (aap_configs_dir)
 #   migrations/<customer>/excluded/  dropped variables, for manual review
-#   migrations/<customer>/secrets.yml  values for the {{ vaulted_* }} placeholders
+#   migrations/<customer>/secrets.yml  optional values for the {{ vaulted_* }} secrets
 #   migrations/<customer>/report.txt
 
 - name: Export AAP configuration from a source environment
   hosts: localhost
   connection: local
   gather_facts: false
+  tags: always      # selection is done from ansible_run_tags (see header)
 
   vars:
     migration_dir: "{{ playbook_dir }}/migrations/{{ customer }}"
@@ -30,6 +52,11 @@
     migrate_admin_user: admin         # never overwrite the target's admin
     source_aap_validate_certs: false
     source_aap_version: auto          # auto | 2.4 | 2.5  (2.5 = any gateway-based version)
+    export_filter: {}                 # {type: [names]} - export only these names (2.4)
+    # awx.awx.export can't request these alone; they come from an "all" export
+    aap24_all_only_types: [applications, schedules]
+    export_skip_all_only: true        # untagged runs never use all=true (skip applications and schedules)
+    aap24_phases: [export, format, normalize]
     # awx.awx.export asset key -> formatting.py resource type -> output file
     aap24_format_map:
       - {key: organizations, type: organizations, file: controller_organizations.yml}
@@ -51,212 +78,319 @@
       - {key: schedules, type: schedules, file: controller_schedules.yml}
 
   tasks:
-    - name: Validate inputs
-      ansible.builtin.assert:
-        that:
-          - customer is defined and customer is match('^[A-Za-z0-9_.-]+$')
-          - source_aap_hostname is defined
-          - source_aap_username is defined
-          - source_aap_password is defined
-        fail_msg: >-
-          Set customer (letters, digits, . _ -) and source_aap_hostname /
-          source_aap_username / source_aap_password (see migrations/source.example.yml).
-
-    - name: Refuse target connection vars
-      ansible.builtin.assert:
-        that:
-          - aap_hostname is not defined
-          - aap_password is not defined
-          - aap_oauthtoken is not defined
-        fail_msg: >-
-          aap_hostname/aap_password are set (probably from extra_vars.yml). They
-          would override the source connection. Run the export with only
-          -e @migrations/{{ customer }}/source.yml.
-
-    - name: Set source URL
-      ansible.builtin.set_fact:
-        _src_url: "https://{{ source_aap_hostname | regex_replace('^https?://', '') | regex_replace('/+$', '') }}"
-
-    - name: Probe for the platform gateway (AAP 2.5+)
-      ansible.builtin.uri:
-        url: "{{ _src_url }}/api/gateway/v1/ping/"
-        validate_certs: "{{ source_aap_validate_certs }}"
-      register: _gw_probe
-      failed_when: false
-      when: source_aap_version == 'auto'
-
-    - name: Set source version
-      ansible.builtin.set_fact:
-        _src_version: >-
-          {{ source_aap_version if source_aap_version != 'auto'
-             else ('2.5' if (_gw_probe.status | default(0)) == 200 and _gw_probe.json is defined else '2.4') }}
-
-    - name: Show detected source version
+    # tasks with every tag so "--list-tags" shows what can be selected
+    - name: Available tags
       ansible.builtin.debug:
-        msg: "Exporting {{ _src_url }} as AAP {{ '2.5+ (gateway)' if _src_version == '2.5' else '2.4 (controller)' }} into {{ migration_dir }}"
+        msg: see header
+      when: false
+      tags: [organizations, users, teams, credential_types, credentials, credential_input_sources,
+             notification_templates, execution_environments, projects, inventory, inventory_sources,
+             job_templates, workflow_job_templates, applications, schedules, export, format, normalize]
 
-    - name: Reset raw export directory
-      ansible.builtin.file:
-        path: "{{ migration_dir }}/raw"
-        state: "{{ item }}"
-        mode: "0700"
-      loop: [absent, directory]
+    - name: Resolve object types and phases from tags
+      ansible.builtin.set_fact:
+        _types: >-
+          {{ (_all_types | intersect(ansible_run_tags))
+             or (_all_types | difference(aap24_all_only_types if export_skip_all_only | bool else [])) }}
+        _phases: >-
+          {{ (aap24_phases | intersect(ansible_run_tags)) or aap24_phases }}
+      vars:
+        _all_types: "{{ aap24_format_map | map(attribute='key') | unique | list }}"
 
-    # ------------------------------------------------------------------ 2.4
-    - name: Export AAP 2.4
-      when: _src_version == '2.4'
+    - name: Validate customer
+      ansible.builtin.assert:
+        that: customer is defined and customer is match('^[A-Za-z0-9_.-]+$')
+        fail_msg: Set customer (letters, digits, . _ -)
+
+    - name: Selected work
+      ansible.builtin.debug:
+        msg: "Phases: {{ _phases | join(', ') }} | object types: {{ _types | join(', ') }} | {{ migration_dir }}"
+
+    # =============================================================== export
+    - name: Export phase
+      when: "'export' in _phases"
       block:
-        - name: Check awxkit is installed (required by awx.awx.export)
-          ansible.builtin.command: "{{ ansible_playbook_python }} -c 'import awxkit'"
-          changed_when: false
-          register: _awxkit
-          failed_when: false
+        - name: Validate source connection inputs
+          ansible.builtin.assert:
+            that:
+              - source_aap_hostname is defined
+              - source_aap_username is defined
+              - source_aap_password is defined
+            fail_msg: >-
+              Set source_aap_hostname / source_aap_username / source_aap_password
+              (see migrations/source.example.yml).
 
-        - name: Fail if awxkit is missing
+        - name: Refuse target connection vars
+          ansible.builtin.assert:
+            that:
+              - aap_hostname is not defined
+              - aap_password is not defined
+              - aap_oauthtoken is not defined
+            fail_msg: >-
+              aap_hostname/aap_password are set (probably from extra_vars.yml). They
+              would override the source connection. Run the export with only
+              -e @migrations/{{ customer }}/source.yml.
+
+        - name: Set source URL
+          ansible.builtin.set_fact:
+            _src_url: "https://{{ source_aap_hostname | regex_replace('^https?://', '') | regex_replace('/+$', '') }}"
+
+        - name: Probe for the platform gateway (AAP 2.5+)
+          ansible.builtin.uri:
+            url: "{{ _src_url }}/api/gateway/v1/ping/"
+            validate_certs: "{{ source_aap_validate_certs }}"
+          register: _gw_probe
+          failed_when: false
+          when: source_aap_version == 'auto'
+
+        - name: Fail when the source is unreachable
           ansible.builtin.fail:
-            msg: "awxkit is missing. Run: {{ ansible_playbook_python }} -m pip install awxkit"
-          when: _awxkit.rc != 0
+            msg: "Cannot reach {{ _src_url }} ({{ _gw_probe.msg | default('no response') }})"
+          when:
+            - source_aap_version == 'auto'
+            - (_gw_probe.status | default(-1)) | int <= 0
 
-        - name: Create controller token
-          ansible.builtin.uri:
-            url: "{{ _src_url }}/api/v2/tokens/"
-            method: POST
-            user: "{{ source_aap_username }}"
-            password: "{{ source_aap_password }}"
-            force_basic_auth: true
-            validate_certs: "{{ source_aap_validate_certs }}"
-            status_code: 201
-          register: _token24
-          no_log: true
-
-        # Authenticate with the token, not the password: no_log masks every
-        # occurrence of the password in the returned data (e.g. "registry.********.io").
-        - name: Export all objects
-          awx.awx.export:
-            all: true
-            controller_host: "{{ _src_url }}"
-            controller_oauthtoken: "{{ _token24.json.token }}"
-            validate_certs: "{{ source_aap_validate_certs }}"
-          register: _export24
-
-        - name: Export credential input sources (not covered by awx.awx.export)
-          ansible.builtin.uri:
-            url: "{{ _src_url }}/api/v2/credential_input_sources/?page_size=200"
-            headers:
-              Authorization: "Bearer {{ _token24.json.token }}"
-            validate_certs: "{{ source_aap_validate_certs }}"
-          register: _cis24
-
-        - name: Write raw export per object type
-          ansible.builtin.copy:
-            content: "{{ item.value | to_nice_yaml(indent=2) }}"
-            dest: "{{ migration_dir }}/raw/{{ item.key }}.yml"
-            mode: "0600"
-          loop: >-
-            {{ (_export24.assets | dict2items)
-               + [{'key': 'credential_input_sources', 'value': _cis24.json.results}] }}
-          loop_control:
-            label: "{{ item.key }}"
-          when: item.value | length > 0
-
-        - name: Format raw export with formatting.py
-          ansible.builtin.command:
-            argv:
-              - "{{ ansible_playbook_python }}"
-              - "{{ playbook_dir }}/migrate/formatting.py"
-              - "{{ item.type }}"
-              - "{{ migration_dir }}/raw/{{ item.key }}.yml"
-              - "{{ migration_dir }}/raw/formatted/{{ item.file }}"
-          loop: "{{ aap24_format_map }}"
-          loop_control:
-            label: "{{ item.type }}"
-          when: (item.key == 'credential_input_sources' and _cis24.json.results | length > 0)
-                or (_export24.assets[item.key] | default([]) | length > 0)
-          changed_when: true
-
-        - name: Set directory to normalize
+        - name: Set source version
           ansible.builtin.set_fact:
-            _to_normalize: "{{ migration_dir }}/raw/formatted"
+            _src_version: >-
+              {{ source_aap_version if source_aap_version != 'auto'
+                 else ('2.5' if (_gw_probe.status | default(0)) == 200 and _gw_probe.json is defined else '2.4') }}
 
-      always:
-        - name: Delete controller token
-          ansible.builtin.uri:
-            url: "{{ _src_url }}{{ _token24.json.url }}"
-            method: DELETE
-            headers:
-              Authorization: "Bearer {{ _token24.json.token }}"
-            validate_certs: "{{ source_aap_validate_certs }}"
-            status_code: 204
-          when: _token24.json.url is defined
-          failed_when: false
+        - name: Show detected source version
+          ansible.builtin.debug:
+            msg: "Exporting {{ _src_url }} as AAP {{ '2.5+ (gateway)' if _src_version == '2.5' else '2.4 (controller)' }}"
 
-    # ----------------------------------------------------------------- 2.5+
-    - name: Export AAP 2.5+
-      when: _src_version == '2.5'
-      block:
-        - name: Create gateway token
-          ansible.builtin.uri:
-            url: "{{ _src_url }}/api/gateway/v1/tokens/"
-            method: POST
-            user: "{{ source_aap_username }}"
-            password: "{{ source_aap_password }}"
-            force_basic_auth: true
-            validate_certs: "{{ source_aap_validate_certs }}"
-            status_code: 201
-          register: _token25
-          no_log: true
+        - name: Create raw export directory
+          ansible.builtin.file:
+            path: "{{ migration_dir }}/raw"
+            state: directory
+            mode: "0700"
 
-        - name: Export with filetree_create
-          ansible.builtin.include_role:
-            name: infra.aap_configuration_extended.filetree_create
-          vars:
-            aap_hostname: "{{ _src_url }}"
-            aap_username: "{{ source_aap_username }}"
-            aap_oauthtoken: "{{ _token25.json.token }}"
-            aap_validate_certs: "{{ source_aap_validate_certs }}"
-            output_path: "{{ migration_dir }}/raw/filetree"
-            flatten_output: true
+        # ---------------------------------------------------------- 2.4
+        - name: Export AAP 2.4
+          when: _src_version == '2.4'
+          block:
+            - name: Check awxkit is installed (required by awx.awx.export)
+              ansible.builtin.command: "{{ ansible_playbook_python }} -c 'import awxkit'"
+              changed_when: false
+              register: _awxkit
+              failed_when: false
 
-        - name: Set directory to normalize
-          ansible.builtin.set_fact:
-            _to_normalize: "{{ migration_dir }}/raw/filetree"
+            - name: Fail if awxkit is missing
+              ansible.builtin.fail:
+                msg: "awxkit is missing. Run: {{ ansible_playbook_python }} -m pip install awxkit"
+              when: _awxkit.rc != 0
 
-      always:
-        - name: Delete gateway token
-          ansible.builtin.uri:
-            url: "{{ _src_url }}{{ _token25.json.url }}"
-            method: DELETE
-            headers:
-              Authorization: "Bearer {{ _token25.json.token }}"
-            validate_certs: "{{ source_aap_validate_certs }}"
-            status_code: 204
-          when: _token25.json.url is defined
-          failed_when: false
+            - name: Create controller token
+              ansible.builtin.uri:
+                url: "{{ _src_url }}/api/v2/tokens/"
+                method: POST
+                user: "{{ source_aap_username }}"
+                password: "{{ source_aap_password }}"
+                force_basic_auth: true
+                validate_certs: "{{ source_aap_validate_certs }}"
+                status_code: 201
+              register: _token24
+              no_log: true
 
-    # ------------------------------------------------------------ normalize
-    - name: Locate installed infra.aap_configuration
-      ansible.builtin.command: ansible-galaxy collection list infra.aap_configuration --format json
-      register: _aapcfg
-      changed_when: false
-      failed_when: false
+            # One call per type. Authenticate with the token, not the password:
+            # no_log masks every occurrence of the password in the returned data.
+            # awx.awx.export takes "all" or ONE name per type, so a filter with
+            # several names becomes one call per name (merged when written).
+            - name: Export object type
+              awx.awx.export:
+                organizations: "{{ item.name if item.type == 'organizations' else omit }}"
+                users: "{{ item.name if item.type == 'users' else omit }}"
+                teams: "{{ item.name if item.type == 'teams' else omit }}"
+                credential_types: "{{ item.name if item.type == 'credential_types' else omit }}"
+                credentials: "{{ item.name if item.type == 'credentials' else omit }}"
+                notification_templates: "{{ item.name if item.type == 'notification_templates' else omit }}"
+                execution_environments: "{{ item.name if item.type == 'execution_environments' else omit }}"
+                projects: "{{ item.name if item.type == 'projects' else omit }}"
+                inventory: "{{ item.name if item.type == 'inventory' else omit }}"
+                inventory_sources: "{{ item.name if item.type == 'inventory_sources' else omit }}"
+                job_templates: "{{ item.name if item.type == 'job_templates' else omit }}"
+                workflow_job_templates: "{{ item.name if item.type == 'workflow_job_templates' else omit }}"
+                controller_host: "{{ _src_url }}"
+                controller_oauthtoken: "{{ _token24.json.token }}"
+                validate_certs: "{{ source_aap_validate_certs }}"
+              loop: "{{ _calls }}"
+              loop_control:
+                label: "{{ item.type }}: {{ item.name }}"
+              vars:
+                _calls: >-
+                  {%- set out = [] -%}
+                  {%- for t in _types | difference(aap24_all_only_types + ['credential_input_sources']) -%}
+                  {%-   for n in (export_filter[t] | default(['all'])) -%}
+                  {%-     set _ = out.append({'type': t, 'name': n}) -%}
+                  {%-   endfor -%}
+                  {%- endfor -%}
+                  {{ out }}
+              register: _export24
 
-    - name: Normalize export for AAP 2.6 / 2.7
+            - name: Export everything once for types that can't be exported alone
+              awx.awx.export:
+                all: true
+                controller_host: "{{ _src_url }}"
+                controller_oauthtoken: "{{ _token24.json.token }}"
+                validate_certs: "{{ source_aap_validate_certs }}"
+              register: _export24_all
+              when: _types | intersect(aap24_all_only_types) | length > 0
+
+            - name: Export credential input sources (not covered by awx.awx.export)
+              ansible.builtin.uri:
+                url: "{{ _src_url }}/api/v2/credential_input_sources/?page_size=200"
+                headers:
+                  Authorization: "Bearer {{ _token24.json.token }}"
+                validate_certs: "{{ source_aap_validate_certs }}"
+              register: _cis24
+              when: "'credential_input_sources' in _types"
+
+            - name: Write raw export per object type
+              ansible.builtin.copy:
+                content: "{{ item.value | to_nice_yaml(indent=2) }}"
+                dest: "{{ migration_dir }}/raw/{{ item.key }}.yml"
+                mode: "0600"
+              loop: >-
+                {{ (_merged24 | dict2items)
+                   + ((_export24_all.assets | default({}) | dict2items
+                       | selectattr('key', 'in', _types | intersect(aap24_all_only_types)) | list)
+                      if _export24_all.assets is defined else [])
+                   + ([{'key': 'credential_input_sources', 'value': _cis24.json.results}]
+                      if _cis24.json is defined else []) }}
+              loop_control:
+                label: "{{ item.key }} ({{ item.value | length }})"
+              vars:
+                # merge the per-call results into {type: [objects]}
+                _merged24: >-
+                  {%- set m = {} -%}
+                  {%- for r in _export24.results | default([]) if r.assets is defined -%}
+                  {%-   set objs = r.assets[r.item.type] | default([]) -%}
+                  {%-   set _ = m.update({r.item.type: m.get(r.item.type, []) + objs}) -%}
+                  {%- endfor -%}
+                  {{ m }}
+
+            - name: Use the 2.4 formatted directory
+              ansible.builtin.set_fact:
+                _to_normalize: "{{ migration_dir }}/raw/formatted"
+
+          always:
+            - name: Delete controller token
+              ansible.builtin.uri:
+                url: "{{ _src_url }}{{ _token24.json.url }}"
+                method: DELETE
+                headers:
+                  Authorization: "Bearer {{ _token24.json.token }}"
+                validate_certs: "{{ source_aap_validate_certs }}"
+                status_code: 204
+              when: _token24.json.url is defined
+              failed_when: false
+
+        # --------------------------------------------------------- 2.5+
+        - name: Export AAP 2.5+
+          when: _src_version == '2.5'
+          block:
+            - name: Reset filetree output
+              ansible.builtin.file:
+                path: "{{ migration_dir }}/raw/filetree"
+                state: absent
+
+            - name: Create gateway token
+              ansible.builtin.uri:
+                url: "{{ _src_url }}/api/gateway/v1/tokens/"
+                method: POST
+                user: "{{ source_aap_username }}"
+                password: "{{ source_aap_password }}"
+                force_basic_auth: true
+                validate_certs: "{{ source_aap_validate_certs }}"
+                status_code: 201
+              register: _token25
+              no_log: true
+
+            - name: Export with filetree_create
+              ansible.builtin.include_role:
+                name: infra.aap_configuration_extended.filetree_create
+              vars:
+                aap_hostname: "{{ _src_url }}"
+                aap_username: "{{ source_aap_username }}"
+                aap_oauthtoken: "{{ _token25.json.token }}"
+                aap_validate_certs: "{{ source_aap_validate_certs }}"
+                output_path: "{{ migration_dir }}/raw/filetree"
+                flatten_output: true
+
+            - name: Use the filetree directory
+              ansible.builtin.set_fact:
+                _to_normalize: "{{ migration_dir }}/raw/filetree"
+
+          always:
+            - name: Delete gateway token
+              ansible.builtin.uri:
+                url: "{{ _src_url }}{{ _token25.json.url }}"
+                method: DELETE
+                headers:
+                  Authorization: "Bearer {{ _token25.json.token }}"
+                validate_certs: "{{ source_aap_validate_certs }}"
+                status_code: 204
+              when: _token25.json.url is defined
+              failed_when: false
+
+    # =============================================================== format
+    - name: Format raw 2.4 export with formatting.py
       ansible.builtin.command:
-        argv: >-
-          {{ [ansible_playbook_python, playbook_dir ~ '/migrate/normalize_configs.py',
-              _to_normalize, migration_dir ~ '/configs',
-              '--excluded', migration_dir ~ '/excluded',
-              '--secrets', migration_dir ~ '/secrets.yml',
-              '--report', migration_dir ~ '/report.txt',
-              '--admin-user', migrate_admin_user]
-             + (['--dispatch-defaults',
-                 ((_aapcfg.stdout | from_json | dict2items | first).key
-                  ~ '/infra/aap_configuration/roles/dispatch/defaults/main.yml')]
-                if _aapcfg.rc == 0 and _aapcfg.stdout | length > 0 else [])
-             + (['--keep-hub'] if migrate_include_hub | bool else []) }}
-      register: _normalize
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "{{ playbook_dir }}/migrate/formatting.py"
+          - "{{ item.type }}"
+          - "{{ migration_dir }}/raw/{{ item.key }}.yml"
+          - "{{ migration_dir }}/raw/formatted/{{ item.file }}"
+      loop: "{{ aap24_format_map | selectattr('key', 'in', _types) | list }}"
+      loop_control:
+        label: "{{ item.type }}"
+      when:
+        - "'format' in _phases"
+        - (migration_dir ~ '/raw/' ~ item.key ~ '.yml') is file
+        - _src_version | default('2.4') == '2.4'
       changed_when: true
 
-    - name: Migration report
-      ansible.builtin.debug:
-        msg: "{{ _normalize.stdout_lines + ['', 'Next: fill in ' ~ migration_dir ~ '/secrets.yml, then run platform.yml with aap_configs_dir=' ~ migration_dir ~ '/configs'] }}"
+    # ============================================================ normalize
+    - name: Normalize phase
+      when: "'normalize' in _phases"
+      block:
+        - name: Pick the directory to normalize
+          ansible.builtin.set_fact:
+            _to_normalize: >-
+              {{ _to_normalize | default(
+                   migration_dir ~ '/raw/formatted' if (migration_dir ~ '/raw/formatted') is directory
+                   else migration_dir ~ '/raw/filetree') }}
+
+        - name: Fail when there is nothing to normalize
+          ansible.builtin.assert:
+            that: _to_normalize is directory
+            fail_msg: "Nothing to normalize in {{ _to_normalize }} - run the export (and format) phases first."
+
+        - name: Locate installed infra.aap_configuration
+          ansible.builtin.command: ansible-galaxy collection list infra.aap_configuration --format json
+          register: _aapcfg
+          changed_when: false
+          failed_when: false
+
+        - name: Normalize export for AAP 2.6 / 2.7
+          ansible.builtin.command:
+            argv: >-
+              {{ [ansible_playbook_python, playbook_dir ~ '/migrate/normalize_configs.py',
+                  _to_normalize, migration_dir ~ '/configs',
+                  '--excluded', migration_dir ~ '/excluded',
+                  '--secrets', migration_dir ~ '/secrets.yml',
+                  '--report', migration_dir ~ '/report.txt',
+                  '--admin-user', migrate_admin_user]
+                 + (['--dispatch-defaults',
+                     ((_aapcfg.stdout | from_json | dict2items | first).key
+                      ~ '/infra/aap_configuration/roles/dispatch/defaults/main.yml')]
+                    if _aapcfg.rc == 0 and _aapcfg.stdout | length > 0 else [])
+                 + (['--keep-hub'] if migrate_include_hub | bool else []) }}
+          register: _normalize
+          changed_when: true
+
+        - name: Migration report
+          ansible.builtin.debug:
+            msg: "{{ _normalize.stdout_lines + ['', 'Next: run platform.yml with aap_configs_dir=' ~ migration_dir ~ '/configs', 'Secrets are optional: unsupplied ones are imported as a placeholder to set in AAP afterwards (or fill in ' ~ migration_dir ~ '/secrets.yml and add -e @' ~ migration_dir ~ '/secrets.yml)'] }}"

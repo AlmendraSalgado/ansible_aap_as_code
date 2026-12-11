@@ -14,6 +14,11 @@
 # A failed item (for example a project that can't sync) doesn't stop the run: every
 # other object is still applied and all errors are listed at the end (the run then
 # exits non-zero). Use -e aap_continue_on_error=false to stop at the first error.
+#
+# Secrets ({{ vaulted_* }} in migrated configs) are optional: credentials without a
+# supplied value are created with the placeholder __SET_IN_AAP__ and listed at the
+# end. Set them in AAP; later runs keep them (update_secrets: false). Use
+# -e aap_update_secrets=true to push the supplied values over what AAP holds.
 
 - name: Select configuration set and platform version
   hosts: localhost
@@ -57,6 +62,39 @@
     - name: Configuration set and platform in use
       ansible.builtin.debug:
         msg: "Importing {{ aap_configs_dir }} into {{ _aap_url }} as AAP {{ '2.5+' if _aap_platform == '2.5' else '2.4' }}"
+
+    # Credentials whose ssh_key_data was not supplied get this throwaway key (AAP
+    # rejects anything that is not a valid private key). It is authorized nowhere;
+    # replace it in AAP with the real key.
+    - name: Throwaway SSH key for credentials without a supplied key
+      when: aap_placeholder_ssh_key is not defined
+      block:
+        - name: Create a temporary directory for the throwaway key
+          ansible.builtin.tempfile:
+            state: directory
+          register: _ph_dir
+
+        - name: Generate the throwaway key
+          ansible.builtin.command: >-
+            ssh-keygen -q -t ed25519 -N '' -C 'placeholder - replace in AAP'
+            -f {{ _ph_dir.path }}/key
+          changed_when: false
+
+        - name: Read the throwaway key
+          ansible.builtin.slurp:
+            src: "{{ _ph_dir.path }}/key"
+          register: _ph_key
+
+        - name: Keep the throwaway key for this run
+          ansible.builtin.set_fact:
+            aap_placeholder_ssh_key: "{{ _ph_key.content | b64decode }}"
+          no_log: true
+      always:
+        - name: Remove the throwaway key from disk
+          ansible.builtin.file:
+            path: "{{ _ph_dir.path }}"
+            state: absent
+          when: _ph_dir.path is defined
 
     # ---------------------------------------------------------------- 2.5+
     # ansible.controller < 4.7 trades username/password for a token at
@@ -170,6 +208,10 @@
             # keep going past failed items (e.g. a project sync); errors are listed at the end
             aap_configuration_collect_logs: "{{ aap_continue_on_error | default(true) }}"
           tags: always
+      always:
+        - name: Report credentials without supplied secrets
+          ansible.builtin.include_tasks: tasks/report_placeholder_secrets.yml
+          tags: always
 
 - name: Configure AAP 2.4
   hosts: localhost
@@ -215,6 +257,10 @@
             controller_validate_certs: "{{ aap_validate_certs | default(true) }}"
             # keep going past failed items (e.g. a project sync); errors are listed at the end
             controller_configuration_collect_logs: "{{ aap_continue_on_error | default(true) }}"
+          tags: always
+      always:
+        - name: Report credentials without supplied secrets
+          ansible.builtin.include_tasks: tasks/report_placeholder_secrets.yml
           tags: always
 
 - name: Remove the temporary gateway token

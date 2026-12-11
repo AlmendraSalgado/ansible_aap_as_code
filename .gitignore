@@ -5,3 +5,4 @@ extra_vars.yml.bak
 migrations/*
 !migrations/source.example.yml
 __pycache__/
+ansible.cfg

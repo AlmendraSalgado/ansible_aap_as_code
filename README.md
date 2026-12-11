@@ -31,10 +31,24 @@ Everything AAP should contain lives under `configs/`, one folder per set. Choose
 | --- | --- |
 | `default` | Projects Ansible Linux, Windows and Networking; `Windows EE` and `Networking EE` (quay.io/asalgado, pulled with `Quay Registry`); `AWS Credential`; `EC2 Instances` machine credential (ec2key); `localhost` and `AWS Inventory` with an EC2 source synced on import; galaxy credentials. No hub or EDA. |
 | `servicenow` | ServiceNow demo: AWS, ServiceNow projects and templates, EDA |
+| `showcase` | Broad set for testing 2.4 to 2.7: 3 orgs; custom credential types (ServiceNow, Rapid7, API token); 15 fake credentials including a CyberArk lookup; 8 projects; Linux, Windows, network, AWS, GCP and constructed inventories with hosts and groups; 21 job templates with surveys; 3 workflows with approvals; schedules (only the project sync enabled); notifications. Inventory sources aren't synced at import. |
 | `edge_demo` | Edge / Image Builder demo on AWS, GCP and OpenShift |
 | `test` | Scratch workflow |
 
 To add a set, create a new folder under `configs/`. Only the chosen folder is loaded.
+
+Each set works against AAP 2.4 through 2.7. `configure_automation_controller.yml` detects the
+version from the API. On 2.4 it uses `infra.controller_configuration` and maps the 2.5+ names
+(`aap_organizations`, `aap_user_accounts`, `aap_teams`, `aap_applications`). Point `aap_hostname`
+at the controller URL on 2.4, or at the platform gateway on 2.5 and later:
+
+```bash
+ansible-playbook configure_automation_controller.yml -e @extra_vars.yml \
+  -e aap_config_set=showcase -e aap_hostname=controller.example.com
+```
+
+A set can exclude dispatcher roles with `aap_configuration_dispatcher_exclude_roles` in any of
+its files (see `configs/showcase/settings.yml`). Config folders must contain only `.yml` files.
 
 Notes:
 

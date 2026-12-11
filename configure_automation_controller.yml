@@ -1,11 +1,21 @@
 ---
-# Configure an existing AAP from one configuration set under configs/.
+# Configure an existing AAP (2.4, 2.5, 2.6 or 2.7) from one configuration set under configs/.
 #
-#   ansible-playbook configure_automation_controller.yml -e @extra_vars.yml                    # configs/default
-#   ansible-playbook configure_automation_controller.yml -e @extra_vars.yml -e aap_config_set=servicenow
-#   ansible-playbook configure_automation_controller.yml -e @extra_vars.yml -e aap_configs_dir=/any/dir
+#   ansible-playbook configure_automation_controller.yml -e @extra_vars.yml -e aap_hostname=<url>                 # configs/default
+#   ansible-playbook configure_automation_controller.yml -e @extra_vars.yml -e aap_hostname=<url> -e aap_config_set=showcase
+#   ansible-playbook configure_automation_controller.yml -e @extra_vars.yml -e aap_hostname=<url> -e aap_configs_dir=/any/dir
+#
+# The version is detected from the API (override with -e aap_platform_version=2.4|2.5):
+#   2.5+  infra.aap_configuration   (aap_hostname = platform gateway URL)
+#   2.4   infra.controller_configuration with the same config files; 2.5+ names
+#         (aap_organizations, aap_user_accounts, aap_teams, aap_applications) are
+#         mapped to their 2.4 equivalents (aap_hostname = controller URL)
+#
+# A failed item (for example a project that can't sync) doesn't stop the run: every
+# other object is still applied and all errors are listed at the end (the run then
+# exits non-zero). Use -e aap_continue_on_error=false to stop at the first error.
 
-- name: Select configuration set
+- name: Select configuration set and platform version
   hosts: localhost
   connection: local
   gather_facts: false
@@ -14,74 +24,198 @@
     - name: Resolve aap_configs_dir from aap_config_set
       ansible.builtin.set_fact:
         aap_configs_dir: "{{ aap_configs_dir | default(playbook_dir ~ '/configs/' ~ (aap_config_set | default('default'))) }}"
+        _aap_url: "https://{{ aap_hostname | regex_replace('^https?://', '') | regex_replace('/+$', '') }}"
 
     - name: Fail when the configuration set does not exist
       ansible.builtin.assert:
         that: aap_configs_dir is directory
         fail_msg: "{{ aap_configs_dir }} does not exist. Pick a set (a folder) under {{ playbook_dir }}/configs/ with -e aap_config_set=<name>"
 
-    - name: Configuration set in use
-      ansible.builtin.debug:
-        msg: "Importing configuration from {{ aap_configs_dir }}"
+    - name: Probe for the platform gateway (AAP 2.5+)
+      ansible.builtin.uri:
+        url: "{{ _aap_url }}/api/gateway/v1/ping/"
+        validate_certs: "{{ aap_validate_certs | default(true) }}"
+      register: _gw_probe
+      failed_when: false
+      when: aap_platform_version is not defined
 
+    - name: Fail when AAP is unreachable
+      ansible.builtin.fail:
+        msg: >-
+          Cannot reach {{ _aap_url }} ({{ _gw_probe.msg | default('no response') }}).
+          Check aap_hostname, DNS and network access.
+      when:
+        - aap_platform_version is not defined
+        - (_gw_probe.status | default(-1)) | int <= 0
+
+    - name: Set platform version
+      ansible.builtin.set_fact:
+        _aap_platform: >-
+          {{ aap_platform_version | string if aap_platform_version is defined
+             else ('2.5' if (_gw_probe.status | default(0)) == 200 and _gw_probe.json is defined else '2.4') }}
+
+    - name: Configuration set and platform in use
+      ansible.builtin.debug:
+        msg: "Importing {{ aap_configs_dir }} into {{ _aap_url }} as AAP {{ '2.5+' if _aap_platform == '2.5' else '2.4' }}"
+
+    # ---------------------------------------------------------------- 2.5+
     # ansible.controller < 4.7 trades username/password for a token at
     # /api/controller/v2/tokens/, which AAP 2.6+ removed (HTTP 404). A gateway
     # token works for every component, so create one for this run.
-    - name: Find temporary tokens left by failed runs
-      ansible.builtin.uri:
-        url: "https://{{ aap_hostname | regex_replace('^https?://', '') | regex_replace('/+$', '') }}/api/gateway/v1/tokens/?page_size=200"
-        user: "{{ aap_username }}"
-        password: "{{ aap_password }}"
-        force_basic_auth: true
-        validate_certs: "{{ aap_validate_certs | default(true) }}"
-      register: _old_tokens
-      no_log: true
+    - name: Gateway token for this run (2.5+)
       when:
+        - _aap_platform == '2.5'
         - aap_token is not defined
         - aap_password is defined
+      block:
+        - name: Find temporary tokens left by failed runs
+          ansible.builtin.uri:
+            url: "{{ _aap_url }}/api/gateway/v1/tokens/?page_size=200"
+            user: "{{ aap_username }}"
+            password: "{{ aap_password }}"
+            force_basic_auth: true
+            validate_certs: "{{ aap_validate_certs | default(true) }}"
+          register: _old_tokens
+          no_log: true
 
-    - name: Delete temporary tokens left by failed runs
-      ansible.builtin.uri:
-        url: "https://{{ aap_hostname | regex_replace('^https?://', '') | regex_replace('/+$', '') }}{{ item.url }}"
-        method: DELETE
-        user: "{{ aap_username }}"
-        password: "{{ aap_password }}"
-        force_basic_auth: true
-        validate_certs: "{{ aap_validate_certs | default(true) }}"
-        status_code: [204, 404]
-      loop: "{{ _old_tokens.json.results | default([]) | selectattr('description', 'equalto', 'configuration as code run (temporary)') | list }}"
-      loop_control:
-        label: "{{ item.id }}"
-      when: _old_tokens.json is defined
+        - name: Delete temporary tokens left by failed runs
+          ansible.builtin.uri:
+            url: "{{ _aap_url }}{{ item.url }}"
+            method: DELETE
+            user: "{{ aap_username }}"
+            password: "{{ aap_password }}"
+            force_basic_auth: true
+            validate_certs: "{{ aap_validate_certs | default(true) }}"
+            status_code: [204, 404]
+          loop: "{{ _old_tokens.json.results | selectattr('description', 'equalto', 'configuration as code run (temporary)') | list }}"
+          loop_control:
+            label: "{{ item.id }}"
 
-    - name: Create a gateway token for this run
-      ansible.builtin.uri:
-        url: "https://{{ aap_hostname | regex_replace('^https?://', '') | regex_replace('/+$', '') }}/api/gateway/v1/tokens/"
-        method: POST
-        user: "{{ aap_username }}"
-        password: "{{ aap_password }}"
-        force_basic_auth: true
-        body_format: json
-        body:
-          description: configuration as code run (temporary)
-          scope: write
-        validate_certs: "{{ aap_validate_certs | default(true) }}"
-        status_code: 201
-      register: _cac_token
-      no_log: true
-      when:
-        - aap_token is not defined
-        - aap_password is defined
+        - name: Create a gateway token for this run
+          ansible.builtin.uri:
+            url: "{{ _aap_url }}/api/gateway/v1/tokens/"
+            method: POST
+            user: "{{ aap_username }}"
+            password: "{{ aap_password }}"
+            force_basic_auth: true
+            body_format: json
+            body:
+              description: configuration as code run (temporary)
+              scope: write
+            validate_certs: "{{ aap_validate_certs | default(true) }}"
+            status_code: 201
+          register: _cac_token
+          no_log: true
 
-    - name: Use the gateway token for all modules
-      ansible.builtin.set_fact:
-        aap_token: "{{ _cac_token.json.token }}"
-        _cac_token_url: "{{ _cac_token.json.related.self | default(_cac_token.json.url) }}"
-      no_log: true
-      when: _cac_token.json is defined
+        - name: Use the gateway token for all modules
+          ansible.builtin.set_fact:
+            aap_token: "{{ _cac_token.json.token }}"
+            _cac_token_url: "{{ _cac_token.json.related.self | default(_cac_token.json.url) }}"
+          no_log: true
 
-- name: Configure AAP after fresh installation
-  import_playbook: infra.aap_configuration.configure_aap.yml
+    # ----------------------------------------------------------------- 2.4
+    - name: Prepare infra.controller_configuration (2.4)
+      when: _aap_platform == '2.4'
+      block:
+        - name: Locate infra.controller_configuration
+          ansible.builtin.command: ansible-galaxy collection list infra.controller_configuration --format json
+          register: _ctl_coll
+          changed_when: false
+          failed_when: _ctl_coll.rc != 0 or _ctl_coll.stdout | length == 0
+
+        - name: Load the 2.4 dispatcher role list
+          ansible.builtin.include_vars:
+            file: "{{ (_ctl_coll.stdout | from_json | dict2items | first).key }}/infra/controller_configuration/roles/dispatch/defaults/main.yml"
+            name: _ctl_dispatch
+
+        - name: Read the set's role exclusions
+          ansible.builtin.include_vars:
+            dir: "{{ aap_configs_dir }}"
+            extensions: [yml, yaml]
+            ignore_unknown_extensions: true
+            name: _set_vars
+
+        # aap_configuration_dispatcher_exclude_roles uses 2.5 role names
+        # (controller_<role>); 2.4 roles are the same without the prefix.
+        - name: Apply the set's role exclusions to the 2.4 dispatcher
+          ansible.builtin.set_fact:
+            controller_configuration_dispatcher_roles: >-
+              {{ _ctl_dispatch.controller_configuration_dispatcher_roles
+                 | rejectattr('role', 'in', _excluded) | list }}
+          vars:
+            _excluded: >-
+              {{ (aap_configuration_dispatcher_exclude_roles
+                  | default(_set_vars.aap_configuration_dispatcher_exclude_roles | default([])))
+                 | map('regex_replace', '^controller_', '') | list }}
+
+- name: Configure AAP 2.5+
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Configure with infra.aap_configuration
+      when: _aap_platform == '2.5'
+      block:
+        - name: Include vars from the configuration set
+          ansible.builtin.include_vars:
+            dir: "{{ aap_configs_dir }}"
+            extensions: [yml, yaml]
+            ignore_unknown_extensions: true
+          tags: always
+
+        - name: Call infra.aap_configuration dispatch
+          ansible.builtin.include_role:
+            name: infra.aap_configuration.dispatch
+          vars:
+            # keep going past failed items (e.g. a project sync); errors are listed at the end
+            aap_configuration_collect_logs: "{{ aap_continue_on_error | default(true) }}"
+          tags: always
+
+- name: Configure AAP 2.4
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  # ansible.controller 4.6+ defaults to /api/controller/; AAP 2.4 serves /api/
+  environment: "{{ {'CONTROLLER_OPTIONAL_API_URLPATTERN_PREFIX': '/api/'} if _aap_platform == '2.4' else {} }}"
+  tasks:
+    - name: Configure with infra.controller_configuration
+      when: _aap_platform == '2.4'
+      block:
+        - name: Include vars from the configuration set
+          ansible.builtin.include_vars:
+            dir: "{{ aap_configs_dir }}"
+            extensions: [yml, yaml]
+            ignore_unknown_extensions: true
+          tags: always
+
+        - name: Map 2.5+ variable names to their 2.4 equivalents
+          ansible.builtin.set_fact:
+            "{{ item.value }}": "{{ lookup('ansible.builtin.vars', item.key) }}"
+          loop: "{{ _name_map | dict2items }}"
+          loop_control:
+            label: "{{ item.key }} -> {{ item.value }}"
+          when:
+            - item.key in vars
+            - item.value not in vars
+          vars:
+            _name_map:
+              aap_organizations: controller_organizations
+              aap_user_accounts: controller_user_accounts
+              aap_teams: controller_teams
+              aap_applications: controller_applications
+          tags: always
+
+        - name: Call infra.controller_configuration dispatch
+          ansible.builtin.include_role:
+            name: infra.controller_configuration.dispatch
+          vars:
+            controller_hostname: "{{ _aap_url }}"
+            controller_username: "{{ aap_username }}"
+            controller_password: "{{ aap_password }}"
+            controller_validate_certs: "{{ aap_validate_certs | default(true) }}"
+            # keep going past failed items (e.g. a project sync); errors are listed at the end
+            controller_configuration_collect_logs: "{{ aap_continue_on_error | default(true) }}"
+          tags: always
 
 - name: Remove the temporary gateway token
   hosts: localhost
@@ -91,7 +225,7 @@
   tasks:
     - name: Delete gateway token
       ansible.builtin.uri:
-        url: "https://{{ aap_hostname | regex_replace('^https?://', '') | regex_replace('/+$', '') }}{{ _cac_token_url }}"
+        url: "{{ _aap_url }}{{ _cac_token_url }}"
         method: DELETE
         user: "{{ aap_username }}"
         password: "{{ aap_password }}"

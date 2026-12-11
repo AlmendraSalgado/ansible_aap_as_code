@@ -1,0 +1,21 @@
+---
+controller_notifications:
+  - name: Slack - Automation Alerts
+    organization: Default
+    notification_type: slack
+    notification_configuration:
+      token: xoxb-fake-slack-token-0000000008
+      channels: ["#aap-alerts"]
+  - name: Email - Patching Team
+    organization: Default
+    notification_type: email
+    notification_configuration:
+      host: smtp.example.com
+      port: 587
+      username: aap-notify
+      password: Fake-Smtp-P@ssw0rd-009
+      sender: aap@example.com
+      recipients: [patching-team@example.com]
+      use_tls: true
+      use_ssl: false
+      timeout: 30

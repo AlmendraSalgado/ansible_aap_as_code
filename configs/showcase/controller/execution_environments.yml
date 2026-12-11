@@ -1,0 +1,8 @@
+---
+controller_execution_environments:
+  - name: Network EE
+    description: Custom EE with network collections (example; not used by templates)
+    organization: Network Ops
+    image: registry.example.com/ansible/network-ee:1.0
+    pull: missing
+    credential: Private Registry

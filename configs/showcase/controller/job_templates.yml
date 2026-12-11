@@ -1,0 +1,233 @@
+---
+controller_templates:
+  - name: Demo Job Template
+    state: absent
+
+  # ------------------------------------------------------------------ Linux
+  - name: Linux - Gather Facts
+    description: Collect OS, package and service facts
+    project: Ansible Linux
+    playbook: playbooks/get_info.yaml
+    inventory: Linux Servers
+    credentials: [Linux Servers]
+    labels: [linux]
+    ask_limit_on_launch: true
+  - name: Linux - Install Packages
+    description: Install or update packages (used by the AWS provisioning workflow)
+    project: Ansible Linux
+    playbook: playbooks/install_packages.yaml
+    inventory: Linux Servers
+    credentials: [Linux Servers]
+    labels: [linux]
+    become_enabled: true
+    ask_inventory_on_launch: true
+    ask_credential_on_launch: true
+    ask_limit_on_launch: true
+    ask_variables_on_launch: true
+    survey_enabled: true
+    survey_spec:
+      name: Packages
+      description: Packages to manage
+      spec:
+        - question_name: Packages (comma separated)
+          variable: packages
+          type: text
+          required: true
+          default: vim,git,tmux
+        - question_name: Package state
+          variable: package_state
+          type: multiplechoice
+          choices: "present\nlatest\nabsent"
+          default: present
+          required: true
+  - name: Linux - Deploy Web Application
+    project: Ansible Linux
+    playbook: deploy_webapp.yaml
+    inventory: Linux Servers
+    credentials: [Linux Servers]
+    labels: [linux]
+    limit: webservers
+    become_enabled: true
+    extra_vars:
+      app_version: "1.4.2"
+      http_port: 8080
+  - name: Linux - Configure PostgreSQL
+    project: Ansible Linux
+    playbook: configure_db_postgresql.yml
+    inventory: Linux Servers
+    credentials: [Linux Servers]
+    labels: [linux]
+    limit: dbservers
+    become_enabled: true
+    diff_mode: true
+
+  # ---------------------------------------------------------------- Windows
+  - name: Windows - Gather Facts
+    project: Ansible Windows
+    playbook: playbooks/get_info.yml
+    inventory: Windows Servers
+    credentials: [Windows Servers]
+    labels: [windows]
+    ask_limit_on_launch: true
+  - name: Windows - Check Updates
+    project: Ansible Windows
+    playbook: playbooks/check_windows_updates.yaml
+    inventory: Windows Servers
+    credentials: [Windows Servers]
+    labels: [windows, patching]
+    ask_limit_on_launch: true
+    timeout: 3600
+  - name: Windows - Install IIS
+    project: Ansible Windows
+    playbook: playbooks/install_iis.yaml
+    inventory: Windows Servers
+    credentials: [Windows Servers]
+    labels: [windows]
+    limit: iis
+  - name: Windows - Manage Services
+    project: Ansible Windows
+    playbook: playbooks/manage_services.yml
+    inventory: Windows Servers
+    credentials: [Windows Servers]
+    labels: [windows]
+    ask_limit_on_launch: true
+    survey_enabled: true
+    survey_spec:
+      name: Service
+      description: Service to manage
+      spec:
+        - question_name: Service name
+          variable: service_name
+          type: text
+          required: true
+          default: W3SVC
+        - question_name: Desired state
+          variable: service_state
+          type: multiplechoice
+          choices: "started\nstopped\nrestarted"
+          default: started
+          required: true
+  - name: Windows - Pre-Patch Snapshot
+    project: Ansible Windows
+    playbook: playbooks/pre_patch_snapshot.yml
+    inventory: Windows Servers
+    credentials: [Windows Servers]
+    labels: [windows, patching]
+    ask_limit_on_launch: true
+  - name: Windows - Post-Patch Validation
+    project: Ansible Windows
+    playbook: playbooks/post_patch_validation.yml
+    inventory: Windows Servers
+    credentials: [Windows Servers]
+    labels: [windows, patching]
+    ask_limit_on_launch: true
+
+  # ------------------------------------------------------------- ServiceNow
+  - name: SNOW - Create Change Request
+    project: Ansible ServiceNow
+    playbook: playbooks/create_change_request.yml
+    inventory: localhost
+    credentials: [ServiceNow Dev]
+    labels: [servicenow]
+    ask_variables_on_launch: true
+    extra_vars:
+      cr_type: standard
+      short_description: Monthly Windows patching
+      priority: moderate
+      risk: low
+      impact: low
+  - name: SNOW - Close Change Request
+    project: Ansible ServiceNow
+    playbook: playbooks/close_change_request.yml
+    inventory: localhost
+    credentials: [ServiceNow Dev]
+    labels: [servicenow]
+    ask_variables_on_launch: true
+    extra_vars:
+      close_code: successful
+  - name: SNOW - Create Configuration Item
+    project: Ansible ServiceNow
+    playbook: playbooks/create_configuration_item.yml
+    inventory: localhost
+    credentials: [ServiceNow Dev]
+    labels: [servicenow]
+    ask_variables_on_launch: true
+
+  # ------------------------------------------------------------------ Cloud
+  - name: AWS - Create RHEL Instance
+    project: Ansible Cloud
+    playbook: aws/create_rhel_instance.yml
+    inventory: localhost
+    credentials: [AWS Account]
+    labels: [provisioning, aws]
+    ask_variables_on_launch: true
+    survey_enabled: true
+    survey_spec:
+      name: EC2 instance
+      description: New RHEL instance
+      spec:
+        - question_name: Instance name
+          variable: instance_name
+          type: text
+          required: true
+          default: rhel9-aap-demo
+        - question_name: Instance type
+          variable: instance_type
+          type: multiplechoice
+          choices: "t3.micro\nt3.small\nt3.medium"
+          default: t3.small
+          required: true
+        - question_name: Region
+          variable: aws_region
+          type: multiplechoice
+          choices: "us-east-1\nus-east-2\nus-west-2"
+          default: us-east-2
+          required: true
+  - name: AWS - Create Windows Instance
+    project: Ansible Cloud
+    playbook: aws/create_windows_instance.yml
+    inventory: localhost
+    credentials: [AWS Account]
+    labels: [provisioning, aws]
+    ask_variables_on_launch: true
+  - name: AWS - Delete Instance
+    project: Ansible Cloud
+    playbook: aws/delete_instance.yml
+    inventory: localhost
+    credentials: [AWS Account]
+    labels: [provisioning, aws]
+    ask_variables_on_launch: true
+  - name: GCP - Create RHEL Instance
+    project: Ansible Cloud
+    playbook: gcp/create_rhel_instance.yml
+    inventory: localhost
+    credentials: [GCP Project]
+    labels: [provisioning, gcp]
+    ask_variables_on_launch: true
+  - name: GCP - Delete Instance
+    project: Ansible Cloud
+    playbook: gcp/delete_instance.yml
+    inventory: localhost
+    credentials: [GCP Project]
+    labels: [provisioning, gcp]
+    ask_variables_on_launch: true
+
+  # ---------------------------------------------------------------- Network
+  - name: Cisco - Gather IOS Facts
+    project: Ansible Networking
+    playbook: cisco/get_ios_facts.yml
+    inventory: Network Devices
+    credentials: [Cisco IOS Devices]
+    labels: [network]
+    ask_limit_on_launch: true
+  - name: Cisco - Upgrade IOS
+    project: Ansible Networking
+    playbook: cisco/upgrade_ios_devices.yml
+    inventory: Network Devices
+    credentials: [Cisco IOS Devices]
+    labels: [network]
+    ask_limit_on_launch: true
+    ask_variables_on_launch: true
+    timeout: 7200
+    extra_vars:
+      target_ios_version: 17.9.4a

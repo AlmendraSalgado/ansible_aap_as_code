@@ -1,0 +1,20 @@
+---
+aap_organizations:
+  - name: Default
+    description: The default organization for Ansible Automation Platform
+    galaxy_credentials:
+      - certified
+      - validated
+      - Ansible Galaxy
+  - name: Cloud Ops
+    description: Cloud provisioning teams (AWS, GCP, OpenShift Virtualization)
+    galaxy_credentials:
+      - certified
+      - validated
+      - Ansible Galaxy
+  - name: Network Ops
+    description: Network automation team
+    galaxy_credentials:
+      - certified
+      - validated
+      - Ansible Galaxy

@@ -1,0 +1,27 @@
+---
+controller_groups:
+  - name: webservers
+    inventory: Linux Servers
+    hosts: [rhel9-web01.example.com, rhel9-web02.example.com]
+    variables: {http_port: 8080}
+  - name: dbservers
+    inventory: Linux Servers
+    hosts: [rhel8-db01.example.com]
+  - name: prod
+    inventory: Linux Servers
+    children: [webservers, dbservers]
+  - name: iis
+    inventory: Windows Servers
+    hosts: [win2022-iis01.corp.example.com, win2022-iis02.corp.example.com]
+  - name: sql
+    inventory: Windows Servers
+    hosts: [win2019-sql01.corp.example.com]
+  - name: prod
+    inventory: Windows Servers
+    children: [iis, sql]
+  - name: core
+    inventory: Network Devices
+    hosts: [core-sw01, core-sw02]
+  - name: edge
+    inventory: Network Devices
+    hosts: [edge-rtr01]

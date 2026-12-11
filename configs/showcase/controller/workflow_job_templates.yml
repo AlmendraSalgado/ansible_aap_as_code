@@ -1,0 +1,93 @@
+---
+controller_workflows:
+  - name: Provision RHEL Server on AWS
+    description: Sync, create EC2 instance, refresh inventory, configure packages
+    organization: Cloud Ops
+    labels: [provisioning, aws]
+    ask_variables_on_launch: true
+    extra_vars:
+      instance_type: t3.small
+      aws_region: us-east-2
+      packages: vim,git,podman
+    notification_templates_error: [Slack - Automation Alerts]
+    simplified_workflow_nodes:
+      - identifier: sync-cloud-project
+        unified_job_template: Ansible Cloud
+        lookup_organization: Cloud Ops
+        success_nodes: [create-instance]
+      - identifier: create-instance
+        unified_job_template: AWS - Create RHEL Instance
+        lookup_organization: Cloud Ops
+        success_nodes: [sync-aws-inventory]
+      - identifier: sync-aws-inventory
+        unified_job_template: AWS EC2 Source
+        success_nodes: [configure-packages]
+      - identifier: configure-packages
+        unified_job_template: Linux - Install Packages
+        lookup_organization: Default
+        inventory: AWS Inventory
+        credentials: [AWS EC2 Instances]
+
+  - name: Windows Patching with Change Request
+    description: ServiceNow CR, snapshot, approval, patch, validate, close CR
+    organization: Default
+    labels: [windows, patching, servicenow]
+    ask_limit_on_launch: true
+    notification_templates_success: [Email - Patching Team]
+    notification_templates_error: [Email - Patching Team, Slack - Automation Alerts]
+    notification_templates_approvals: [Slack - Automation Alerts]
+    simplified_workflow_nodes:
+      - identifier: open-change
+        unified_job_template: SNOW - Create Change Request
+        success_nodes: [pre-patch-snapshot]
+      - identifier: pre-patch-snapshot
+        unified_job_template: Windows - Pre-Patch Snapshot
+        success_nodes: [approve-window]
+        failure_nodes: [close-change-failed]
+      - identifier: approve-window
+        approval_node:
+          name: Approve Windows patch window
+          description: Change approved and snapshot taken - proceed with patching?
+          timeout: 14400
+        success_nodes: [apply-updates]
+        failure_nodes: [close-change-failed]
+      - identifier: apply-updates
+        unified_job_template: Windows - Check Updates
+        success_nodes: [post-patch-validation]
+        failure_nodes: [close-change-failed]
+      - identifier: post-patch-validation
+        unified_job_template: Windows - Post-Patch Validation
+        success_nodes: [close-change-success]
+        failure_nodes: [close-change-failed]
+      - identifier: close-change-success
+        unified_job_template: SNOW - Close Change Request
+        extra_data:
+          close_code: successful
+          close_notes: Patching completed and validated by AAP
+      - identifier: close-change-failed
+        unified_job_template: SNOW - Close Change Request
+        extra_data:
+          close_code: unsuccessful
+          close_notes: Patching failed or was not approved - see AAP job output
+
+  - name: Network IOS Upgrade
+    description: Gather facts, approval, upgrade IOS
+    organization: Network Ops
+    labels: [network]
+    ask_limit_on_launch: true
+    simplified_workflow_nodes:
+      - identifier: sync-network-project
+        unified_job_template: Ansible Networking
+        lookup_organization: Network Ops
+        success_nodes: [gather-facts]
+      - identifier: gather-facts
+        unified_job_template: Cisco - Gather IOS Facts
+        success_nodes: [approve-upgrade]
+      - identifier: approve-upgrade
+        approval_node:
+          name: Approve IOS upgrade
+          description: Review the facts job before upgrading devices
+          timeout: 7200
+        success_nodes: [upgrade-ios]
+      - identifier: upgrade-ios
+        unified_job_template: Cisco - Upgrade IOS

@@ -1,0 +1,52 @@
+---
+controller_configuration_inventory_source_update_async_retries: 60
+controller_configuration_inventory_source_update_async_delay: 2
+# Not synced at import (see ../settings.yml); update_on_launch syncs them when used.
+controller_inventory_sources:
+  - name: AWS EC2 Source
+    description: EC2 instances in us-east-2, grouped by tags
+    organization: Cloud Ops
+    inventory: AWS Inventory
+    source: ec2
+    credential: AWS Account
+    overwrite: true
+    update_on_launch: true
+    update_cache_timeout: 300
+    source_vars:
+      regions: [us-east-2]
+      exclude_filters:
+        - tag:Name: [rosa-*, bastion*]
+      keyed_groups:
+        - {prefix: tag, key: tags}
+        - {prefix: platform, key: platform_details}
+      hostnames: [tag:Name, private-ip-address]
+  - name: GCP GCE Source
+    description: GCE instances in us-central1
+    organization: Cloud Ops
+    inventory: GCP Inventory
+    source: gce
+    credential: GCP Project
+    overwrite: true
+    update_on_launch: true
+    update_cache_timeout: 300
+    source_vars:
+      zones: [us-central1-a, us-central1-b]
+      keyed_groups:
+        - {prefix: gcp, key: labels}
+      hostnames: [name]
+  # AAP creates this source together with the constructed inventory; we only set its rules.
+  - name: "Auto-created source for: All Servers"
+    organization: Default
+    inventory: All Servers
+    source: constructed
+    overwrite: true
+    update_on_launch: true
+    source_vars:
+      plugin: constructed
+      strict: false
+      groups:
+        production: env == 'prod'
+        development: env == 'dev'
+      keyed_groups:
+        - prefix: os
+          key: ansible_connection | default('ssh')

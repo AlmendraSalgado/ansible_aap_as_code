@@ -1,0 +1,10 @@
+---
+controller_labels:
+  - {name: linux, organization: Default}
+  - {name: windows, organization: Default}
+  - {name: patching, organization: Default}
+  - {name: servicenow, organization: Default}
+  - {name: provisioning, organization: Cloud Ops}
+  - {name: aws, organization: Cloud Ops}
+  - {name: gcp, organization: Cloud Ops}
+  - {name: network, organization: Network Ops}

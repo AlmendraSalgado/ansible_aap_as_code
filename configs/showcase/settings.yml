@@ -1,0 +1,11 @@
+---
+# showcase: a broad configuration for testing AAP 2.4 -> 2.7 (configure and migrate).
+# All secrets are fake except ssh_key_data, which reuses ec2_ssh_key_data because
+# AAP validates the key format. Inventory sources are created but not synced at
+# import; only the daily project sync schedule is enabled.
+#   ansible-playbook configure_automation_controller.yml -e @extra_vars.yml \
+#     -e aap_config_set=showcase -e aap_hostname=<controller or gateway URL>
+# Set-level behaviour (read by infra.aap_configuration, mapped for 2.4 by
+# configure_automation_controller.yml)
+aap_configuration_dispatcher_exclude_roles:
+  - controller_inventory_source_update   # fake cloud credentials: don't sync at import

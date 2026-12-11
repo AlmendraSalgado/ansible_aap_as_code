@@ -1,0 +1,24 @@
+---
+# Only the project sync is enabled; the rest exist (for migration testing) but are off.
+controller_schedules:
+  - name: Daily sync - Ansible Linux
+    unified_job_template: Ansible Linux
+    rrule: DTSTART;TZID=America/New_York:20270101T010000 RRULE:FREQ=DAILY;INTERVAL=1
+    enabled: true
+  - name: Nightly sync - AWS EC2 Source
+    unified_job_template: AWS EC2 Source
+    rrule: DTSTART;TZID=America/New_York:20270101T020000 RRULE:FREQ=DAILY;INTERVAL=1
+    enabled: false
+  - name: Nightly sync - GCP GCE Source
+    unified_job_template: GCP GCE Source
+    rrule: DTSTART;TZID=America/New_York:20270101T021500 RRULE:FREQ=DAILY;INTERVAL=1
+    enabled: false
+  - name: Weekly Windows patching
+    unified_job_template: Windows Patching with Change Request
+    rrule: DTSTART;TZID=America/New_York:20270102T220000 RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=SA
+    enabled: false
+    extra_data: {}
+  - name: Monthly Linux facts report
+    unified_job_template: Linux - Gather Facts
+    rrule: DTSTART;TZID=America/New_York:20270101T060000 RRULE:FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=1
+    enabled: false

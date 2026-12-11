@@ -1,6 +1,8 @@
 ---
 collections:
   - name: infra.aap_configuration
-  # Used by deploy_aap_on_openshift.yml / site.yml
+  # Used by deploy_aap_on_openshift.yml / platform.yml
   - name: kubernetes.core
   - name: redhat.openshift
+  # Used by configure_automation_controller.yml when the target is AAP 2.4
+  - name: infra.controller_configuration

@@ -1,0 +1,46 @@
+---
+# Pause between items so the constructed inventory is created after its inputs.
+controller_configuration_inventories_loop_delay: 2
+controller_inventories:
+  - name: Demo Inventory
+    organization: Default
+    state: absent
+  - name: localhost
+    description: Run on the execution environment itself
+    organization: Default
+  - name: Linux Servers
+    description: RHEL web and database servers
+    organization: Default
+    variables:
+      ansible_user: svc_ansible
+      ntp_servers: [0.rhel.pool.ntp.org, 1.rhel.pool.ntp.org]
+  - name: Windows Servers
+    description: Windows Server 2019/2022 over WinRM
+    organization: Default
+    variables:
+      ansible_connection: winrm
+      ansible_port: 5986
+      ansible_winrm_transport: ntlm
+      ansible_winrm_server_cert_validation: ignore
+  - name: Network Devices
+    description: Cisco IOS / IOS-XE switches and routers
+    organization: Network Ops
+    variables:
+      ansible_connection: ansible.netcommon.network_cli
+      ansible_network_os: cisco.ios.ios
+      ansible_become: true
+      ansible_become_method: enable
+  - name: AWS Inventory
+    description: EC2 instances (dynamic)
+    organization: Cloud Ops
+  - name: GCP Inventory
+    description: GCE instances (dynamic)
+    organization: Cloud Ops
+  - name: All Servers
+    description: Constructed inventory - Linux and Windows servers by OS family
+    organization: Default
+    kind: constructed
+    input_inventories:
+      - Linux Servers
+      - Windows Servers
+    # grouping rules live on its auto-created source (inventory_sources.yml)
